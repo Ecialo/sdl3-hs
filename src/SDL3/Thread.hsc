@@ -196,7 +196,7 @@ sdlSetCurrentThreadPriority priority =
 
 -- | Wait for a thread to finish.
 -- Optionally retrieves the thread's exit status.
-foreign import ccall unsafe "SDL_WaitThread"
+foreign import ccall safe "SDL_WaitThread"
   c_sdlWaitThread :: Ptr SDL_Thread -> Ptr CInt -> IO ()
 
 sdlWaitThread :: SDLThread -> Maybe (Ptr CInt) -> IO ()

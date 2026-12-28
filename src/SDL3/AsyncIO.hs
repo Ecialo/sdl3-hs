@@ -87,45 +87,45 @@ data SDLAsyncIOQueue
 data SDLAsyncIOOutcomeFFI
 
 -- | Create a new SDL_AsyncIO object for reading from and/or writing to a named file.
-foreign import ccall unsafe "SDL_AsyncIOFromFile"
+foreign import ccall safe "SDL_AsyncIOFromFile"
   sdlAsyncIOFromFile :: CString -> CString -> IO (Ptr SDLAsyncIO)
 
 -- | Get the size of the data stream in an SDL_AsyncIO.
-foreign import ccall unsafe "SDL_GetAsyncIOSize"
+foreign import ccall safe "SDL_GetAsyncIOSize"
   sdlGetAsyncIOSize :: Ptr SDLAsyncIO -> IO Int64
 
 -- | Start an async read.
-foreign import ccall unsafe "SDL_ReadAsyncIO"
+foreign import ccall safe "SDL_ReadAsyncIO"
   sdlReadAsyncIO :: Ptr SDLAsyncIO -> Ptr () -> Word64 -> Word64 -> Ptr SDLAsyncIOQueue -> Ptr () -> IO SDLBool
 
 -- | Start an async write.
-foreign import ccall unsafe "SDL_WriteAsyncIO"
+foreign import ccall safe "SDL_WriteAsyncIO"
   sdlWriteAsyncIO :: Ptr SDLAsyncIO -> Ptr () -> Word64 -> Word64 -> Ptr SDLAsyncIOQueue -> Ptr () -> IO SDLBool
 
 -- | Close and free any allocated resources for an async I/O object.
-foreign import ccall unsafe "SDL_CloseAsyncIO"
+foreign import ccall safe "SDL_CloseAsyncIO"
   sdlCloseAsyncIO :: Ptr SDLAsyncIO -> SDLBool -> Ptr SDLAsyncIOQueue -> Ptr () -> IO SDLBool
 
 -- | Create a task queue for tracking multiple I/O operations.
-foreign import ccall unsafe "SDL_CreateAsyncIOQueue"
+foreign import ccall safe "SDL_CreateAsyncIOQueue"
   sdlCreateAsyncIOQueue :: IO (Ptr SDLAsyncIOQueue)
 
 -- | Destroy a previously-created async I/O task queue.
-foreign import ccall unsafe "SDL_DestroyAsyncIOQueue"
+foreign import ccall safe "SDL_DestroyAsyncIOQueue"
   sdlDestroyAsyncIOQueue :: Ptr SDLAsyncIOQueue -> IO ()
 
 -- | Query an async I/O task queue for completed tasks.
-foreign import ccall unsafe "SDL_GetAsyncIOResult"
+foreign import ccall safe "SDL_GetAsyncIOResult"
   sdlGetAsyncIOResult :: Ptr SDLAsyncIOQueue -> Ptr SDLAsyncIOOutcomeFFI -> IO SDLBool
 
 -- | Block until an async I/O task queue has a completed task.
-foreign import ccall unsafe "SDL_WaitAsyncIOResult"
+foreign import ccall safe "SDL_WaitAsyncIOResult"
   sdlWaitAsyncIOResult :: Ptr SDLAsyncIOQueue -> Ptr SDLAsyncIOOutcomeFFI -> Int32 -> IO SDLBool
 
 -- | Wake up any threads that are blocking in SDL_WaitAsyncIOResult().
-foreign import ccall unsafe "SDL_SignalAsyncIOQueue"
+foreign import ccall safe "SDL_SignalAsyncIOQueue"
   sdlSignalAsyncIOQueue :: Ptr SDLAsyncIOQueue -> IO ()
 
 -- | Load all the data from a file path, asynchronously.
-foreign import ccall unsafe "SDL_LoadFileAsync"
+foreign import ccall safe "SDL_LoadFileAsync"
   sdlLoadFileAsync :: CString -> Ptr SDLAsyncIOQueue -> Ptr () -> IO SDLBool

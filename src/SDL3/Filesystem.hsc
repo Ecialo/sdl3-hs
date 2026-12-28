@@ -119,10 +119,10 @@ foreign import ccall unsafe "SDL_GetBasePath" sdlGetBasePath_ :: IO CString
 foreign import ccall unsafe "SDL_GetPrefPath" sdlGetPrefPath_ :: CString -> CString -> IO CString
 foreign import ccall unsafe "SDL_GetUserFolder" sdlGetUserFolder_ :: CInt -> IO CString
 foreign import ccall unsafe "SDL_CreateDirectory" sdlCreateDirectory_ :: CString -> IO Bool
-foreign import ccall unsafe "SDL_EnumerateDirectory" sdlEnumerateDirectory_ :: CString -> FunPtr SDLEnumerateDirectoryCallback -> Ptr () -> IO Bool
+foreign import ccall safe "SDL_EnumerateDirectory" sdlEnumerateDirectory_ :: CString -> FunPtr SDLEnumerateDirectoryCallback -> Ptr () -> IO Bool
 foreign import ccall unsafe "SDL_RemovePath" sdlRemovePath_ :: CString -> IO Bool
 foreign import ccall unsafe "SDL_RenamePath" sdlRenamePath_ :: CString -> CString -> IO Bool
-foreign import ccall unsafe "SDL_CopyFile" sdlCopyFile_ :: CString -> CString -> IO Bool
+foreign import ccall safe "SDL_CopyFile" sdlCopyFile_ :: CString -> CString -> IO Bool
 foreign import ccall unsafe "SDL_GetPathInfo" sdlGetPathInfo_ :: CString -> Ptr SDLPathInfo -> IO Bool
 foreign import ccall unsafe "SDL_GlobDirectory" sdlGlobDirectory_ :: CString -> CString -> Word32 -> Ptr CInt -> IO (Ptr CString)
 foreign import ccall unsafe "SDL_GetCurrentDirectory" sdlGetCurrentDirectory_ :: IO CString

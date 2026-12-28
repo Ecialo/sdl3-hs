@@ -198,15 +198,15 @@ pattern SDL_HINT_NORMAL = SDLHintPriority #{const SDL_HINT_NORMAL}
 pattern SDL_HINT_OVERRIDE = SDLHintPriority #{const SDL_HINT_OVERRIDE}
 
 -- FFI Imports
-foreign import ccall unsafe "SDL_SetHintWithPriority" sdlSetHintWithPriority_ :: CString -> CString -> SDLHintPriority -> IO Bool
-foreign import ccall unsafe "SDL_SetHint" sdlSetHint_ :: CString -> CString -> IO Bool
-foreign import ccall unsafe "SDL_ResetHint" sdlResetHint_ :: CString -> IO Bool
-foreign import ccall unsafe "SDL_ResetHints" sdlResetHints_ :: IO ()
+foreign import ccall safe "SDL_SetHintWithPriority" sdlSetHintWithPriority_ :: CString -> CString -> SDLHintPriority -> IO Bool
+foreign import ccall safe "SDL_SetHint" sdlSetHint_ :: CString -> CString -> IO Bool
+foreign import ccall safe "SDL_ResetHint" sdlResetHint_ :: CString -> IO Bool
+foreign import ccall safe "SDL_ResetHints" sdlResetHints_ :: IO ()
 foreign import ccall unsafe "SDL_GetHint" sdlGetHint_ :: CString -> IO CString
 foreign import ccall unsafe "SDL_GetHintBoolean" sdlGetHintBoolean_ :: CString -> Bool -> IO Bool
 foreign import ccall "wrapper" mkHintCallback :: (Ptr () -> CString -> CString -> CString -> IO ()) -> IO (FunPtr (Ptr () -> CString -> CString -> CString -> IO ()))
-foreign import ccall unsafe "SDL_AddHintCallback" sdlAddHintCallback_ :: CString -> FunPtr (Ptr () -> CString -> CString -> CString -> IO ()) -> Ptr () -> IO Bool
-foreign import ccall unsafe "SDL_RemoveHintCallback" sdlRemoveHintCallback_ :: CString -> FunPtr (Ptr () -> CString -> CString -> CString -> IO ()) -> Ptr () -> IO ()
+foreign import ccall safe "SDL_AddHintCallback" sdlAddHintCallback_ :: CString -> FunPtr (Ptr () -> CString -> CString -> CString -> IO ()) -> Ptr () -> IO Bool
+foreign import ccall safe "SDL_RemoveHintCallback" sdlRemoveHintCallback_ :: CString -> FunPtr (Ptr () -> CString -> CString -> CString -> IO ()) -> Ptr () -> IO ()
 
 -- Haskell Wrappers
 
@@ -249,14 +249,23 @@ sdlGetHintBoolean name defaultValue =
   withCString name $ \namePtr ->
     sdlGetHintBoolean_ namePtr defaultValue
 
+-- | Read a C string that SDL may leave NULL, passing NULL on as an empty string.
+peekCStringOrEmpty :: CString -> IO String
+peekCStringOrEmpty cstr
+  | cstr == nullPtr = return ""
+  | otherwise = peekCString cstr
+
 -- | Add a function to watch a particular hint.
+-- The callback is called right away with the hint's current value and then on every
+-- change; SDL does so on the thread that changes the hint, while holding the hint lock.
+-- A missing value (no previous value, or the hint being unset) arrives as an empty string.
 sdlAddHintCallback :: String -> (Ptr () -> String -> String -> String -> IO ()) -> Ptr () -> IO Bool
 sdlAddHintCallback name callback userdata =
   withCString name $ \namePtr -> do
     callbackPtr <- mkHintCallback $ \ud ptrName oldVal newVal -> do
       nameStr <- peekCString ptrName
-      oldStr <- peekCString oldVal
-      newStr <- peekCString newVal
+      oldStr <- peekCStringOrEmpty oldVal
+      newStr <- peekCStringOrEmpty newVal
       callback ud nameStr oldStr newStr
     sdlAddHintCallback_ namePtr callbackPtr userdata
 
@@ -266,8 +275,8 @@ sdlRemoveHintCallback name callback userdata =
   withCString name $ \namePtr -> do
     callbackPtr <- mkHintCallback $ \ud ptrName oldVal newVal -> do
       nameStr <- peekCString ptrName
-      oldStr <- peekCString oldVal
-      newStr <- peekCString newVal
+      oldStr <- peekCStringOrEmpty oldVal
+      newStr <- peekCStringOrEmpty newVal
       callback ud nameStr oldStr newStr  -- Pass all four arguments
     sdlRemoveHintCallback_ namePtr callbackPtr userdata
 

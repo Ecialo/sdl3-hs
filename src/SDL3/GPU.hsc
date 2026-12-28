@@ -2959,8 +2959,7 @@ sdlWaitForGPUSwapchain (SDLGPUDevice dev) (SDLWindow win) =
 
 -- | Blocks the thread until a swapchain texture is available, then acquires it.
 -- FFI signature uses Ptr () for the double pointer to avoid C type mismatch warnings.
--- WARNING: Experiences segfault on 3rd call.
-foreign import ccall unsafe "SDL_WaitAndAcquireGPUSwapchainTexture" -- Safe because it blocks
+foreign import ccall safe "SDL_WaitAndAcquireGPUSwapchainTexture" -- Safe because it blocks
   c_sdlWaitAndAcquireGPUSwapchainTexture :: Ptr SDLGPUCommandBuffer -> Ptr SDLWindow -> Ptr (Ptr SDLGPUTexture) -> Ptr CUInt -> Ptr CUInt -> IO CBool
 
 sdlWaitAndAcquireGPUSwapchainTexture :: SDLGPUCommandBuffer -> SDLWindow -> IO (Maybe (SDLGPUTexture, Word32, Word32))

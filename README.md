@@ -71,6 +71,18 @@ Run a specific example:
 cabal run -fexamples init
 ```
 
+## Threading
+
+Build your application with `-threaded`. SDL invokes Haskell callbacks from
+threads of its own (timers, audio devices, threads created with
+`sdlCreateThread`), and the non-threaded runtime cannot enter Haskell from
+another thread: the process hangs or dies. The examples are built this way.
+
+If CPU-bound Haskell threads run next to your main loop, also use at least two
+capabilities (`-with-rtsopts=-N2`, or `+RTS -N2` at run time). With the default
+single one every `safe` foreign call hands it over to the other thread and
+waits for it back.
+
 ## Build Flags
 
 - `examples`: builds all example executables (`cabal build -fexamples`)

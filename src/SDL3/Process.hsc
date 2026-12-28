@@ -73,11 +73,11 @@ data SDLProcessIO
 foreign import ccall unsafe "SDL_CreateProcess" sdlCreateProcess_ :: Ptr CString -> Bool -> IO (Ptr SDLProcess)
 foreign import ccall unsafe "SDL_CreateProcessWithProperties" sdlCreateProcessWithProperties :: SDLPropertiesID -> IO (Ptr SDLProcess)
 foreign import ccall unsafe "SDL_GetProcessProperties" sdlGetProcessProperties :: Ptr SDLProcess -> IO SDLPropertiesID
-foreign import ccall unsafe "SDL_ReadProcess" sdlReadProcess_ :: Ptr SDLProcess -> Ptr CSize -> Ptr CInt -> IO (Ptr ())
+foreign import ccall safe "SDL_ReadProcess" sdlReadProcess_ :: Ptr SDLProcess -> Ptr CSize -> Ptr CInt -> IO (Ptr ())
 foreign import ccall unsafe "SDL_GetProcessInput" sdlGetProcessInput_ :: Ptr SDLProcess -> IO (Ptr SDLIOStream)
 foreign import ccall unsafe "SDL_GetProcessOutput" sdlGetProcessOutput_ :: Ptr SDLProcess -> IO (Ptr SDLIOStream)
 foreign import ccall unsafe "SDL_KillProcess" sdlKillProcess_ :: Ptr SDLProcess -> Bool -> IO Bool
-foreign import ccall unsafe "SDL_WaitProcess" sdlWaitProcess_ :: Ptr SDLProcess -> Bool -> Ptr CInt -> IO Bool
+foreign import ccall safe "SDL_WaitProcess" sdlWaitProcess_ :: Ptr SDLProcess -> Bool -> Ptr CInt -> IO Bool
 foreign import ccall unsafe "SDL_DestroyProcess" sdlDestroyProcess_ :: Ptr SDLProcess -> IO ()
 
 -- Haskell Wrappers

@@ -752,7 +752,7 @@ sdlGetTexturePalette (SDLTexture tex) = do
     then return Nothing
     else return (Just (SDLPalette ptr))
 
-foreign import ccall unsafe "SDL_UpdateTexture"
+foreign import ccall safe "SDL_UpdateTexture"
   c_sdlUpdateTexture :: Ptr SDLTexture -> Ptr SDLRect -> Ptr () -> CInt -> IO CBool
 
 sdlUpdateTexture :: SDLTexture -> Maybe SDLRect -> Ptr () -> Int -> IO Bool
@@ -804,7 +804,7 @@ sdlLockTextureToSurface (SDLTexture tex) mRect =
       then return Nothing
       else Just <$> peek surfacePtrPtr
 
-foreign import ccall unsafe "SDL_UnlockTexture"
+foreign import ccall safe "SDL_UnlockTexture"
   c_sdlUnlockTexture :: Ptr SDLTexture -> IO ()
 
 sdlUnlockTexture :: SDLTexture -> IO ()
@@ -1260,7 +1260,7 @@ sdlRenderGeometryRaw (SDLRenderer renderer) mTex xy xyStride color colorStride u
                                      indices (fromIntegral numIndices) (fromIntegral sizeIndices)
 
 -- ** Reading Pixels **
-foreign import ccall unsafe "SDL_RenderReadPixels"
+foreign import ccall safe "SDL_RenderReadPixels"
   c_sdlRenderReadPixels :: Ptr SDLRenderer -> Ptr SDLRect -> IO (Ptr SDLSurface)
 
 sdlRenderReadPixels :: SDLRenderer -> Maybe SDLRect -> IO (Maybe (Ptr SDLSurface))

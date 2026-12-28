@@ -338,7 +338,7 @@ foreign import ccall unsafe "SDL_UnlockSurface"
   sdlUnlockSurface :: Ptr SDLSurface -> IO ()
 
 -- | Load a BMP or PNG image from a file.
-foreign import ccall unsafe "SDL_LoadSurface"
+foreign import ccall safe "SDL_LoadSurface"
   c_sdlLoadSurface :: CString -> IO (Ptr SDLSurface)
 
 sdlLoadSurface :: FilePath -> IO (Maybe (Ptr SDLSurface))
@@ -347,7 +347,7 @@ sdlLoadSurface file = do
   return $ if ptr == nullPtr then Nothing else Just ptr
 
 -- | Load a BMP or PNG image from a seekable SDL data stream.
-foreign import ccall unsafe "SDL_LoadSurface_IO"
+foreign import ccall safe "SDL_LoadSurface_IO"
   c_sdlLoadSurfaceIo :: Ptr SDLIOStream -> CBool -> IO (Ptr SDLSurface)
 
 sdlLoadSurfaceIo :: SDLIOStream -> Bool -> IO (Maybe (Ptr SDLSurface))
@@ -356,7 +356,7 @@ sdlLoadSurfaceIo (SDLIOStream streamPtr) closeio = do
   return $ if ptr == nullPtr then Nothing else Just ptr
 
 -- | Load a BMP image from a file.
-foreign import ccall unsafe "SDL_LoadBMP"
+foreign import ccall safe "SDL_LoadBMP"
   c_sdlLoadBMP :: CString -> IO (Ptr SDLSurface)
 
 sdlLoadBMP :: FilePath -> IO (Maybe (Ptr SDLSurface))
@@ -365,14 +365,14 @@ sdlLoadBMP file = do
   return $ if ptr == nullPtr then Nothing else Just ptr
 
 -- | Save a surface to a BMP file.
-foreign import ccall unsafe "SDL_SaveBMP"
+foreign import ccall safe "SDL_SaveBMP"
   c_sdlSaveBMP :: Ptr SDLSurface -> CString -> IO CBool
 
 sdlSaveBMP :: Ptr SDLSurface -> FilePath -> IO Bool
 sdlSaveBMP surface file = withCString file $ \cstr -> fromCBool <$> c_sdlSaveBMP surface cstr
 
 -- | Load a PNG image from a file.
-foreign import ccall unsafe "SDL_LoadPNG"
+foreign import ccall safe "SDL_LoadPNG"
   c_sdlLoadPNG :: CString -> IO (Ptr SDLSurface)
 
 sdlLoadPNG :: FilePath -> IO (Maybe (Ptr SDLSurface))
@@ -381,7 +381,7 @@ sdlLoadPNG file = do
   return $ if ptr == nullPtr then Nothing else Just ptr
 
 -- | Load a PNG image from a seekable SDL data stream.
-foreign import ccall unsafe "SDL_LoadPNG_IO"
+foreign import ccall safe "SDL_LoadPNG_IO"
   c_sdlLoadPNGIo :: Ptr SDLIOStream -> CBool -> IO (Ptr SDLSurface)
 
 sdlLoadPNGIo :: SDLIOStream -> Bool -> IO (Maybe (Ptr SDLSurface))
@@ -390,7 +390,7 @@ sdlLoadPNGIo (SDLIOStream streamPtr) closeio = do
   return $ if ptr == nullPtr then Nothing else Just ptr
 
 -- | Save a surface to a data stream in PNG format.
-foreign import ccall unsafe "SDL_SavePNG_IO"
+foreign import ccall safe "SDL_SavePNG_IO"
   c_sdlSavePNGIo :: Ptr SDLSurface -> Ptr SDLIOStream -> CBool -> IO CBool
 
 sdlSavePNGIo :: Ptr SDLSurface -> SDLIOStream -> Bool -> IO Bool
@@ -398,7 +398,7 @@ sdlSavePNGIo surface (SDLIOStream dstPtr) closeio =
   fromCBool <$> c_sdlSavePNGIo surface dstPtr (fromBool closeio)
 
 -- | Save a surface to a file in PNG format.
-foreign import ccall unsafe "SDL_SavePNG"
+foreign import ccall safe "SDL_SavePNG"
   c_sdlSavePNG :: Ptr SDLSurface -> CString -> IO CBool
 
 sdlSavePNG :: Ptr SDLSurface -> FilePath -> IO Bool
@@ -556,7 +556,7 @@ sdlRemoveSurfaceAlternateImages = c_sdlRemoveSurfaceAlternateImages
 --
 -- The stream must be a valid SDLIOStream (see "SDL.IOStream"). If @closeio@ is True,
 -- the stream will be closed after loading.
-foreign import ccall unsafe "SDL_LoadBMP_IO"
+foreign import ccall safe "SDL_LoadBMP_IO"
   c_sdlLoadBMPIo :: Ptr SDLIOStream -> CBool -> IO (Ptr SDLSurface)
 
 -- | Load a BMP from an SDLIOStream.
@@ -571,7 +571,7 @@ sdlLoadBMPIo (SDLIOStream streamPtr) closeio = do
 --
 -- The stream must be a valid SDLIOStream (see "SDL.IOStream"). If @closeio@ is True,
 -- the stream will be closed after saving.
-foreign import ccall unsafe "SDL_SaveBMP_IO"
+foreign import ccall safe "SDL_SaveBMP_IO"
   c_sdlSaveBMPIo :: Ptr SDLSurface -> Ptr SDLIOStream -> CBool -> IO CBool
 
 -- | Save a surface to a BMP via SDLIOStream.

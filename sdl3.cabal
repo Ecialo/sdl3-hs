@@ -71,6 +71,15 @@ common warnings
     -Wall
     -g
 
+common sdl3-examples
+  -- SDL calls back into Haskell from threads of its own (timers, audio devices,
+  -- threads created with sdlCreateThread). The non-threaded RTS cannot enter Haskell
+  -- from another OS thread: the process hangs or dies. -rtsopts lets an example be
+  -- run with e.g. +RTS -N2.
+  ghc-options:
+    -threaded
+    -rtsopts
+
 flag pkgconfig
   description: Use pkgconfig to sort out sdl3 dependency
   default: True
@@ -200,6 +209,7 @@ library
 
 -- ** Examples:
 executable audio
+  import: sdl3-examples
   main-is: AudioExample.hs
 
   if flag(examples)
@@ -216,6 +226,7 @@ executable audio
   default-language: Haskell2010
 
 executable camera
+  import: sdl3-examples
   main-is: CameraExample.hs
 
   if flag(examples)
@@ -231,6 +242,7 @@ executable camera
   default-language: Haskell2010
 
 executable clipboard
+  import: sdl3-examples
   main-is: ClipboardExample.hs
 
   if flag(examples)
@@ -246,6 +258,7 @@ executable clipboard
   default-language: Haskell2010
 
 executable cpu-info
+  import: sdl3-examples
   main-is: CPUInfoExample.hs
 
   if flag(examples)
@@ -261,6 +274,7 @@ executable cpu-info
   default-language: Haskell2010
 
 executable dialog
+  import: sdl3-examples
   main-is: DialogExample.hs
 
   if flag(examples)
@@ -276,6 +290,7 @@ executable dialog
   default-language: Haskell2010
 
 executable events
+  import: sdl3-examples
   main-is: EventsExample.hs
 
   if flag(examples)
@@ -291,6 +306,7 @@ executable events
   default-language: Haskell2010
 
 executable filesystem
+  import: sdl3-examples
   main-is: FilesystemExample.hs
 
   if flag(examples)
@@ -306,6 +322,7 @@ executable filesystem
   default-language: Haskell2010
 
 executable gamepad
+  import: sdl3-examples
   main-is: GamepadExample.hs
 
   if flag(examples)
@@ -321,6 +338,7 @@ executable gamepad
   default-language: Haskell2010
 
 executable gpu-basiccompute
+  import: sdl3-examples
   main-is: GPUBasicComputeExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -340,6 +358,7 @@ executable gpu-basiccompute
   default-language: Haskell2010
 
 executable gpu-clear
+  import: sdl3-examples
   main-is: GPUClearExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -359,6 +378,7 @@ executable gpu-clear
   default-language: Haskell2010
 
 executable gpu-clear3dslice
+  import: sdl3-examples
   main-is: GPUClear3DSliceExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -378,6 +398,7 @@ executable gpu-clear3dslice
   default-language: Haskell2010
 
 executable gpu-computeuniforms
+  import: sdl3-examples
   main-is: GPUComputeUniformsExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -397,6 +418,7 @@ executable gpu-computeuniforms
   default-language: Haskell2010
 
 executable gpu-copyconsistency
+  import: sdl3-examples
   main-is: GPUCopyConsistencyExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -417,6 +439,7 @@ executable gpu-copyconsistency
   default-language: Haskell2010
 
 executable gpu-copyreadback
+  import: sdl3-examples
   main-is: GPUCopyAndReadbackExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -437,6 +460,7 @@ executable gpu-copyreadback
   default-language: Haskell2010
 
 executable gpu-cull
+  import: sdl3-examples
   main-is: GPUCullExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -456,6 +480,7 @@ executable gpu-cull
   default-language: Haskell2010
 
 executable gpu-computesampler
+  import: sdl3-examples
   main-is: GPUComputeSamplerExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -475,6 +500,7 @@ executable gpu-computesampler
   default-language: Haskell2010
 
 executable gpu-customsampling
+  import: sdl3-examples
   main-is: GPUCustomSamplingExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -494,6 +520,7 @@ executable gpu-customsampling
   default-language: Haskell2010
 
 executable gpu-drawindirect
+  import: sdl3-examples
   main-is: GPUDrawIndirectExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -513,6 +540,7 @@ executable gpu-drawindirect
   default-language: Haskell2010
 
 executable gpu-instanced
+  import: sdl3-examples
   main-is: GPUInstancedExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -532,6 +560,7 @@ executable gpu-instanced
   default-language: Haskell2010
 
 executable gpu-multiwindow
+  import: sdl3-examples
   main-is: GPUMultiWindowExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -551,6 +580,7 @@ executable gpu-multiwindow
   default-language: Haskell2010
 
 executable gpu-stencil
+  import: sdl3-examples
   main-is: GPUStencilExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -570,6 +600,7 @@ executable gpu-stencil
   default-language: Haskell2010
 
 executable gpu-animatedquad
+  import: sdl3-examples
   main-is: GPUAnimatedQuadExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -591,6 +622,7 @@ executable gpu-animatedquad
   default-language: Haskell2010
 
 executable gpu-texturedquad
+  import: sdl3-examples
   main-is: GPUTexturedQuadExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -610,6 +642,7 @@ executable gpu-texturedquad
   default-language: Haskell2010
 
 executable gpu-tonemapping
+  import: sdl3-examples
   main-is: GPUTonemappingExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -629,6 +662,7 @@ executable gpu-tonemapping
   default-language: Haskell2010
 
 executable gpu-triangle
+  import: sdl3-examples
   main-is: GPURawTriangleExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -648,6 +682,7 @@ executable gpu-triangle
   default-language: Haskell2010
 
 executable gpu-vbuf
+  import: sdl3-examples
   main-is: GPUVertexBufferExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -667,6 +702,7 @@ executable gpu-vbuf
   default-language: Haskell2010
 
 executable gpu-latency
+  import: sdl3-examples
   main-is: GPULatencyExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -686,6 +722,7 @@ executable gpu-latency
   default-language: Haskell2010
 
 executable gpu-windowresize
+  import: sdl3-examples
   main-is: GPUWindowResizeExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -705,6 +742,7 @@ executable gpu-windowresize
   default-language: Haskell2010
 
 executable gpu-mipmaps
+  import: sdl3-examples
   main-is: GPUGenerateMipmapsExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -724,6 +762,7 @@ executable gpu-mipmaps
   default-language: Haskell2010
 
 executable gpu-blitmirror
+  import: sdl3-examples
   main-is: GPUBlitMirrorExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -743,6 +782,7 @@ executable gpu-blitmirror
   default-language: Haskell2010
 
 executable gpu-trianglemsaa
+  import: sdl3-examples
   main-is: GPUTriangleMSAAExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -762,6 +802,7 @@ executable gpu-trianglemsaa
   default-language: Haskell2010
 
 executable gpu-blit2darray
+  import: sdl3-examples
   main-is: GPUBlit2DArrayExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -781,6 +822,7 @@ executable gpu-blit2darray
   default-language: Haskell2010
 
 executable gpu-blitcube
+  import: sdl3-examples
   main-is: GPUBlitCubeExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -801,6 +843,7 @@ executable gpu-blitcube
   default-language: Haskell2010
 
 executable gpu-cubemap
+  import: sdl3-examples
   main-is: GPUCubemapExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -821,6 +864,7 @@ executable gpu-cubemap
   default-language: Haskell2010
 
 executable gpu-texture2darray
+  import: sdl3-examples
   main-is: GPUTexture2DArrayExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -840,6 +884,7 @@ executable gpu-texture2darray
   default-language: Haskell2010
 
 executable gpu-depthsampler
+  import: sdl3-examples
   main-is: GPUDepthSamplerExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -860,6 +905,7 @@ executable gpu-depthsampler
   default-language: Haskell2010
 
 executable gpu-texturetypetest
+  import: sdl3-examples
   main-is: GPUTextureTypeTestExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -879,6 +925,7 @@ executable gpu-texturetypetest
   default-language: Haskell2010
 
 executable gpu-compressedtextures
+  import: sdl3-examples
   main-is: GPUCompressedTexturesExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -899,6 +946,7 @@ executable gpu-compressedtextures
   default-language: Haskell2010
 
 executable gpu-computespritebatch
+  import: sdl3-examples
   main-is: GPUComputeSpriteBatchExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -920,6 +968,7 @@ executable gpu-computespritebatch
   default-language: Haskell2010
 
 executable gpu-pullspritebatch
+  import: sdl3-examples
   main-is: GPUPullSpriteBatchExample.hs
   other-modules: Paths_sdl3
   autogen-modules: Paths_sdl3
@@ -941,6 +990,7 @@ executable gpu-pullspritebatch
   default-language: Haskell2010
 
 executable guid
+  import: sdl3-examples
   main-is: GUIDExample.hs
 
   if flag(examples)
@@ -956,6 +1006,7 @@ executable guid
   default-language: Haskell2010
 
 executable haptic
+  import: sdl3-examples
   main-is: HapticExample.hs
 
   if flag(examples)
@@ -971,6 +1022,7 @@ executable haptic
   default-language: Haskell2010
 
 executable hints
+  import: sdl3-examples
   main-is: HintsExample.hs
 
   if flag(examples)
@@ -986,6 +1038,7 @@ executable hints
   default-language: Haskell2010
 
 executable init
+  import: sdl3-examples
   main-is: InitExample.hs
 
   if flag(examples)
@@ -1001,6 +1054,7 @@ executable init
   default-language: Haskell2010
 
 executable locale
+  import: sdl3-examples
   main-is: LocaleExample.hs
 
   if flag(examples)
@@ -1016,6 +1070,7 @@ executable locale
   default-language: Haskell2010
 
 executable messagebox
+  import: sdl3-examples
   main-is: MessageBoxExample.hs
 
   if flag(examples)
@@ -1031,6 +1086,7 @@ executable messagebox
   default-language: Haskell2010
 
 executable platform
+  import: sdl3-examples
   main-is: PlatformExample.hs
 
   if flag(examples)
@@ -1046,6 +1102,7 @@ executable platform
   default-language: Haskell2010
 
 executable power
+  import: sdl3-examples
   main-is: PowerExample.hs
 
   if flag(examples)
@@ -1061,6 +1118,7 @@ executable power
   default-language: Haskell2010
 
 executable process
+  import: sdl3-examples
   main-is: ProcessExample.hs
 
   if flag(examples)
@@ -1076,6 +1134,7 @@ executable process
   default-language: Haskell2010
 
 executable rect
+  import: sdl3-examples
   main-is: RectExample.hs
 
   if flag(examples)
@@ -1091,6 +1150,7 @@ executable rect
   default-language: Haskell2010
 
 executable render
+  import: sdl3-examples
   main-is: RenderExample.hs
 
   if flag(examples)
@@ -1107,6 +1167,7 @@ executable render
   default-language: Haskell2010
 
 executable sensor
+  import: sdl3-examples
   main-is: SensorExample.hs
 
   if flag(examples)
@@ -1122,6 +1183,7 @@ executable sensor
   default-language: Haskell2010
 
 executable storage
+  import: sdl3-examples
   main-is: StorageExample.hs
 
   if flag(examples)
@@ -1137,6 +1199,7 @@ executable storage
   default-language: Haskell2010
 
 executable system
+  import: sdl3-examples
   main-is: SystemExample.hs
 
   if flag(examples)
@@ -1152,6 +1215,7 @@ executable system
   default-language: Haskell2010
 
 executable time
+  import: sdl3-examples
   main-is: TimeExample.hs
 
   if flag(examples)
@@ -1167,6 +1231,7 @@ executable time
   default-language: Haskell2010
 
 executable timer
+  import: sdl3-examples
   main-is: TimerExample.hs
 
   if flag(examples)
@@ -1182,6 +1247,7 @@ executable timer
   default-language: Haskell2010
 
 executable touch-device
+  import: sdl3-examples
   main-is: TouchDeviceExample.hs
 
   if flag(examples)
@@ -1197,6 +1263,7 @@ executable touch-device
   default-language: Haskell2010
 
 executable tray
+  import: sdl3-examples
   main-is: TrayExample.hs
 
   if flag(examples)
@@ -1212,6 +1279,7 @@ executable tray
   default-language: Haskell2010
 
 executable wav
+  import: sdl3-examples
   main-is: WAVExample.hs
 
   if flag(examples)
