@@ -1,4 +1,5 @@
 {-# LANGUAGE ForeignFunctionInterface #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 -- | The checks behind the struct-marshalling test suite. The structs the library writes out by
 -- hand say what the Haskell value said, field by field, and the bytes no field covers are zero,
 -- even when the memory the RTS hands out is not. The values SDL passes by value come through
@@ -11,6 +12,7 @@ module StructMarshallingChecks
 
 #include <SDL3/SDL.h>
 
+import Control.Exception (SomeException, try)
 import Control.Monad (forM_)
 import Data.List (intercalate, sort)
 import Data.Word (Word16, Word8)
@@ -44,6 +46,21 @@ checks =
   , Check "GUID: sdlGetJoystickGUIDInfo reads vendor and product back" guidInfo
   , Check "GUID: the Xbox controller mapping comes back as a non-empty string" gamepadMapping
   , Check "blend constants: a call without a render pass is refused, not crashed" blendConstants
+  , Check "haptic: a constant effect keeps its type and direction" $
+      hapticEffectCheck constantType constantDirection (HapticConstant constantEffect) constantEffect
+        #{offset SDL_HapticConstant, type} #{offset SDL_HapticConstant, direction}
+  , Check "haptic: a periodic effect keeps its type and direction" $
+      hapticEffectCheck periodicType periodicDirection (HapticPeriodic periodicEffect) periodicEffect
+        #{offset SDL_HapticPeriodic, type} #{offset SDL_HapticPeriodic, direction}
+  , Check "haptic: a condition effect keeps its type and direction" $
+      hapticEffectCheck conditionType conditionDirection (HapticCondition conditionEffect) conditionEffect
+        #{offset SDL_HapticCondition, type} #{offset SDL_HapticCondition, direction}
+  , Check "haptic: a ramp effect keeps its type and direction" $
+      hapticEffectCheck rampType rampDirection (HapticRamp rampEffect) rampEffect
+        #{offset SDL_HapticRamp, type} #{offset SDL_HapticRamp, direction}
+  , Check "haptic: a custom effect keeps its type and direction" $
+      hapticEffectCheck customType customDirection (HapticCustom customEffect) customEffect
+        #{offset SDL_HapticCustom, type} #{offset SDL_HapticCustom, direction}
   ]
 
 ------------------------------------------------------------------------
@@ -383,3 +400,48 @@ blendConstants = do
   sdlSetGPUBlendConstants (SDLGPURenderPass nullPtr) (SDLFColor 1 0 0 1)
   err <- sdlGetError
   return $ if null err then Fail "no error was reported for a missing render pass" else Pass
+
+------------------------------------------------------------------------
+-- Haptic effects
+
+-- | The direction every effect type accepts.
+polar :: SDLHapticDirection
+polar = SDLHapticDirection sdlHapticPolar [9000, 0, 0]
+
+constantEffect :: SDLHapticConstant
+constantEffect = SDLHapticConstant sdlHapticConstant polar 1000 0 1 0 32767 100 32767 100 0
+
+periodicEffect :: SDLHapticPeriodic
+periodicEffect = SDLHapticPeriodic sdlHapticSine polar 2000 10 2 50 20 10000 (-5000) 90 100 32767 200 32767
+
+conditionEffect :: SDLHapticCondition
+conditionEffect = SDLHapticCondition sdlHapticSpring polar 3000 0 0 10 [1, 2, 3] [4, 5, 6] [7, 8, 9] [10, 11, 12] [13, 14, 15] [-16, -17, -18]
+
+rampEffect :: SDLHapticRamp
+rampEffect = SDLHapticRamp sdlHapticRamp polar 1500 5 3 20 (-32768) 32767 50 32767 50 32767
+
+customEffect :: SDLHapticCustom
+customEffect = SDLHapticCustom sdlHapticCustom polar 2500 0 0 30 2 40 3 nullPtr 20 1000 20 1000
+
+-- | Writes an effect over used memory and reads it back two ways: through the C layout of its
+-- struct, the type is the one written and the direction is whole; through the Storable
+-- instances, both the struct and the union carrying it give the value back.
+-- typeOffset and directionOffset are where C finds the two in the struct.
+hapticEffectCheck :: forall a. (Eq a, Show a, Storable a) => (a -> Word16) -> (a -> SDLHapticDirection)
+                                                            -> SDLHapticEffect -> a -> Int -> Int -> IO Outcome
+hapticEffectCheck typ dir union eff typeOffset directionOffset = do
+  layout <- allocaBytes #{size SDL_HapticEffect} $ \p -> do
+    fillBytes p 0xEE #{size SDL_HapticEffect}
+    poke (castPtr p :: Ptr a) eff
+    cType <- peekByteOff p typeOffset :: IO Word16
+    cDirection <- peek (p `plusPtr` directionOffset) :: IO SDLHapticDirection
+    back <- peek (castPtr p :: Ptr a)
+    return ([ "C reads type " ++ show cType ++ ", wrote " ++ show (typ eff) | cType /= typ eff ]
+            ++ [ "C reads direction " ++ show cDirection | cDirection /= dir eff ]
+            ++ [ "reads back as " ++ show back | back /= eff ])
+  unionBack <- try (with union peek)
+  return $ judge'
+    (layout ++ case unionBack of
+       Right u | u /= union -> ["the union reads back as " ++ show u]
+       Left (e :: SomeException) -> ["the union does not read back: " ++ show e]
+       _ -> [])

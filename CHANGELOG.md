@@ -51,6 +51,10 @@
   an `SDLGUID`, `sdlGetJoystickGUIDInfo` takes an `SDLGUID`, and
   `sdlGetGamepadMappingForGUID` frees the mapping it returns with `SDL_free`.
   `sdlSetGPUBlendConstants` keeps its signature.
+* The `Storable` instances of the five haptic effects that carry a direction (`SDLHapticConstant`,
+  `SDLHapticPeriodic`, `SDLHapticCondition`, `SDLHapticRamp`, `SDLHapticCustom`) read and write
+  the `direction` field at its own offset. They used it as offset 0, so writing an effect
+  replaced its type with the direction's type, and reading one returned garbage.
 
 ## 0.1.0.0 -- YYYY-mm-dd
 

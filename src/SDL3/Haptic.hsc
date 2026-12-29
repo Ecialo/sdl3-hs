@@ -142,7 +142,7 @@ instance Storable SDLHapticConstant where
   alignment _ = #alignment SDL_HapticConstant
   peek ptr = SDLHapticConstant
     <$> (#peek SDL_HapticConstant, type) ptr
-    <*> peek (castPtr ptr)
+    <*> (#peek SDL_HapticConstant, direction) ptr
     <*> (#peek SDL_HapticConstant, length) ptr
     <*> (#peek SDL_HapticConstant, delay) ptr
     <*> (#peek SDL_HapticConstant, button) ptr
@@ -154,7 +154,7 @@ instance Storable SDLHapticConstant where
     <*> (#peek SDL_HapticConstant, fade_level) ptr
   poke ptr (SDLHapticConstant typ dir len dly btn int lvl atkLen atkLvl fadeLen fadeLvl) = do
     (#poke SDL_HapticConstant, type) ptr typ
-    poke (castPtr ptr) dir
+    (#poke SDL_HapticConstant, direction) ptr dir
     (#poke SDL_HapticConstant, length) ptr len
     (#poke SDL_HapticConstant, delay) ptr dly
     (#poke SDL_HapticConstant, button) ptr btn
@@ -188,7 +188,7 @@ instance Storable SDLHapticPeriodic where
   alignment _ = #alignment SDL_HapticPeriodic
   peek ptr = SDLHapticPeriodic
     <$> (#peek SDL_HapticPeriodic, type) ptr
-    <*> peek (castPtr ptr)
+    <*> (#peek SDL_HapticPeriodic, direction) ptr
     <*> (#peek SDL_HapticPeriodic, length) ptr
     <*> (#peek SDL_HapticPeriodic, delay) ptr
     <*> (#peek SDL_HapticPeriodic, button) ptr
@@ -203,7 +203,7 @@ instance Storable SDLHapticPeriodic where
     <*> (#peek SDL_HapticPeriodic, fade_level) ptr
   poke ptr (SDLHapticPeriodic typ dir len dly btn int per mag off pha atkLen atkLvl fadeLen fadeLvl) = do
     (#poke SDL_HapticPeriodic, type) ptr typ
-    poke (castPtr ptr) dir
+    (#poke SDL_HapticPeriodic, direction) ptr dir
     (#poke SDL_HapticPeriodic, length) ptr len
     (#poke SDL_HapticPeriodic, delay) ptr dly
     (#poke SDL_HapticPeriodic, button) ptr btn
@@ -238,7 +238,7 @@ instance Storable SDLHapticCondition where
   alignment _ = #alignment SDL_HapticCondition
   peek ptr = SDLHapticCondition
     <$> (#peek SDL_HapticCondition, type) ptr
-    <*> peek (castPtr ptr)
+    <*> (#peek SDL_HapticCondition, direction) ptr
     <*> (#peek SDL_HapticCondition, length) ptr
     <*> (#peek SDL_HapticCondition, delay) ptr
     <*> (#peek SDL_HapticCondition, button) ptr
@@ -251,7 +251,7 @@ instance Storable SDLHapticCondition where
     <*> (peekArray 3 $ (#ptr SDL_HapticCondition, center) ptr)
   poke ptr (SDLHapticCondition typ dir len dly btn int rsat lsat rcoeff lcoeff db cent) = do
     (#poke SDL_HapticCondition, type) ptr typ
-    poke (castPtr ptr) dir
+    (#poke SDL_HapticCondition, direction) ptr dir
     (#poke SDL_HapticCondition, length) ptr len
     (#poke SDL_HapticCondition, delay) ptr dly
     (#poke SDL_HapticCondition, button) ptr btn
@@ -284,7 +284,7 @@ instance Storable SDLHapticRamp where
   alignment _ = #alignment SDL_HapticRamp
   peek ptr = SDLHapticRamp
     <$> (#peek SDL_HapticRamp, type) ptr
-    <*> peek (castPtr ptr)
+    <*> (#peek SDL_HapticRamp, direction) ptr
     <*> (#peek SDL_HapticRamp, length) ptr
     <*> (#peek SDL_HapticRamp, delay) ptr
     <*> (#peek SDL_HapticRamp, button) ptr
@@ -297,7 +297,7 @@ instance Storable SDLHapticRamp where
     <*> (#peek SDL_HapticRamp, fade_level) ptr
   poke ptr (SDLHapticRamp typ dir len dly btn int start end atkLen atkLvl fadeLen fadeLvl) = do
     (#poke SDL_HapticRamp, type) ptr typ
-    poke (castPtr ptr) dir
+    (#poke SDL_HapticRamp, direction) ptr dir
     (#poke SDL_HapticRamp, length) ptr len
     (#poke SDL_HapticRamp, delay) ptr dly
     (#poke SDL_HapticRamp, button) ptr btn
@@ -354,7 +354,7 @@ instance Storable SDLHapticCustom where
   alignment _ = #alignment SDL_HapticCustom
   peek ptr = SDLHapticCustom
     <$> (#peek SDL_HapticCustom, type) ptr
-    <*> peek (castPtr ptr)
+    <*> (#peek SDL_HapticCustom, direction) ptr
     <*> (#peek SDL_HapticCustom, length) ptr
     <*> (#peek SDL_HapticCustom, delay) ptr
     <*> (#peek SDL_HapticCustom, button) ptr
@@ -369,7 +369,7 @@ instance Storable SDLHapticCustom where
     <*> (#peek SDL_HapticCustom, fade_level) ptr
   poke ptr (SDLHapticCustom typ dir len dly btn int chan per samp dat atkLen atkLvl fadeLen fadeLvl) = do
     (#poke SDL_HapticCustom, type) ptr typ
-    poke (castPtr ptr) dir
+    (#poke SDL_HapticCustom, direction) ptr dir
     (#poke SDL_HapticCustom, length) ptr len
     (#poke SDL_HapticCustom, delay) ptr dly
     (#poke SDL_HapticCustom, button) ptr btn
