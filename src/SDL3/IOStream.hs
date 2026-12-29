@@ -328,7 +328,7 @@ foreign import ccall "SDL_LoadFile"
 -- | Load all the data from a file path
 --
 -- @since 3.2.0
-sdlLoadFile :: String -> IO (Maybe (Ptr (), Word32))
+sdlLoadFile :: String -> IO (Maybe (Ptr (), CSize))
 sdlLoadFile file =
   alloca $ \(sizePtr :: Ptr CSize) ->
     -- Allocate space for the size output parameter
@@ -340,7 +340,7 @@ sdlLoadFile file =
         then return Nothing -- Return Nothing on failure
         else do
           actualSize <- peek sizePtr -- Peek the size *only if* dataPtr is valid
-          return (Just (dataPtr, fromIntegral actualSize)) -- Return the Ptr () and the size
+          return (Just (dataPtr, actualSize)) -- Return the Ptr () and the size
 
 -- | Save all the data into an SDL data stream
 --

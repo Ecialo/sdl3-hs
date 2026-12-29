@@ -34,6 +34,15 @@
   arity, structs passed by value. It needs clang and the SDL headers, not the library.
   The 25 mismatches it finds today are listed in `test/ffi-signatures-known.txt` with
   their reasons; an unlisted one fails the test.
+* The five `withGPU*` helpers zero the struct before writing it. `allocaBytes` hands out
+  the memory of an earlier call, and `code_size` went in as 4 bytes of an 8-byte `size_t`,
+  so SDL received the shader size with whatever was in the upper half.
+  `withGPUShaderCreateInfo`, `withGPUGraphicsPipelineCreateInfo` and
+  `withGPUComputePipelineCreateInfo` are exported, together with the two helpers they
+  build on.
+* `shaderCodeSize`, `codeSize` and the size `sdlLoadFile` returns are `CSize`, the width of
+  `size_t`.
+* New test suite `struct-marshalling`.
 
 ## 0.1.0.0 -- YYYY-mm-dd
 

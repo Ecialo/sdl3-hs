@@ -117,6 +117,12 @@ module SDL3.GPU
   , SDLGPUGraphicsPipelineTargetInfo(..)
   , SDLGPUGraphicsPipelineCreateInfo(..)
   , SDLGPUComputePipelineCreateInfo(..)
+    -- *** Marshalling the create infos
+  , withGPUVertexInputState
+  , withGPUShaderCreateInfo
+  , withGPUGraphicsPipelineTargetInfo
+  , withGPUGraphicsPipelineCreateInfo
+  , withGPUComputePipelineCreateInfo
     -- *** Pass Info
   , SDLGPUColorTargetInfo(..)
   , SDLGPUDepthStencilTargetInfo(..)
@@ -543,7 +549,7 @@ import Foreign.C.Types
 import Foreign.C.String (CString, withCString, peekCString)
 import Foreign.Marshal.Alloc (alloca, allocaBytes)
 import Foreign.Marshal.Array (withArray, withArrayLen)
-import Foreign.Marshal.Utils (fromBool, toBool, with, maybeWith)
+import Foreign.Marshal.Utils (fillBytes, fromBool, toBool, with, maybeWith)
 import Foreign.Storable (Storable(..))
 import Data.Word (Word8, Word32)
 import Data.Int (Int32)
@@ -1375,6 +1381,7 @@ withGPUVertexInputState SDLGPUVertexInputState{..} f =
   withArrayLen inputVertexBuffers $ \numBufs bufsPtr ->
   withArrayLen inputVertexAttribs $ \numAttrs attrsPtr ->
   allocaBytes #{size SDL_GPUVertexInputState} $ \statePtr -> do
+    fillBytes statePtr 0 #{size SDL_GPUVertexInputState}
     #{poke SDL_GPUVertexInputState, vertex_buffer_descriptions} statePtr bufsPtr
     #{poke SDL_GPUVertexInputState, num_vertex_buffers} statePtr (fromIntegral numBufs :: CUInt)
     #{poke SDL_GPUVertexInputState, vertex_attributes} statePtr attrsPtr
@@ -1459,7 +1466,7 @@ instance Storable SDLGPUColorTargetBlendState where
 
 data SDLGPUShaderCreateInfo = SDLGPUShaderCreateInfo
   { shaderCode             :: Ptr Word8 -- Pointer to shader code bytes
-  , shaderCodeSize         :: Word32
+  , shaderCodeSize         :: CSize -- Length of the code in bytes; a size_t in C
   , shaderEntryPoint       :: String -- Managed String
   , shaderFormat           :: SDLGPUShaderFormat
   , shaderStage            :: SDLGPUShaderStage
@@ -1470,11 +1477,13 @@ data SDLGPUShaderCreateInfo = SDLGPUShaderCreateInfo
   , shaderProps            :: SDLPropertiesID
   } deriving (Show, Eq)
 
--- No direct Storable instance. Marshal using 'with'.
+-- | Writes a 'SDLGPUShaderCreateInfo' out for the duration of an action. The struct is zeroed
+-- first: allocaBytes hands out whatever was in the memory before, and C reads every field.
 withGPUShaderCreateInfo :: SDLGPUShaderCreateInfo -> (Ptr () -> IO a) -> IO a
 withGPUShaderCreateInfo SDLGPUShaderCreateInfo{..} f =
   withCString shaderEntryPoint $ \cEntrypoint ->
   allocaBytes #{size SDL_GPUShaderCreateInfo} $ \ptr -> do
+    fillBytes ptr 0 #{size SDL_GPUShaderCreateInfo}
     #{poke SDL_GPUShaderCreateInfo, code_size} ptr shaderCodeSize
     #{poke SDL_GPUShaderCreateInfo, code} ptr shaderCode
     #{poke SDL_GPUShaderCreateInfo, entrypoint} ptr cEntrypoint
@@ -1736,13 +1745,11 @@ withGPUGraphicsPipelineTargetInfo :: SDLGPUGraphicsPipelineTargetInfo -> (Ptr ()
 withGPUGraphicsPipelineTargetInfo SDLGPUGraphicsPipelineTargetInfo{..} f =
   withArrayLen colorTargets $ \numTargets targetsPtr ->
   allocaBytes #{size SDL_GPUGraphicsPipelineTargetInfo} $ \ptr -> do
+    fillBytes ptr 0 #{size SDL_GPUGraphicsPipelineTargetInfo}
     #{poke SDL_GPUGraphicsPipelineTargetInfo, color_target_descriptions} ptr targetsPtr
     #{poke SDL_GPUGraphicsPipelineTargetInfo, num_color_targets} ptr (fromIntegral numTargets :: CUInt)
     #{poke SDL_GPUGraphicsPipelineTargetInfo, depth_stencil_format} ptr depthStencilFormat
     #{poke SDL_GPUGraphicsPipelineTargetInfo, has_depth_stencil_target} ptr (fromBool hasDepthStencil :: CBool)
-    #{poke SDL_GPUGraphicsPipelineTargetInfo, padding1} ptr (0 :: CUChar)
-    #{poke SDL_GPUGraphicsPipelineTargetInfo, padding2} ptr (0 :: CUChar)
-    #{poke SDL_GPUGraphicsPipelineTargetInfo, padding3} ptr (0 :: CUChar)
     f (castPtr ptr)
 
 -- SDL_GPUGraphicsPipelineCreateInfo
@@ -1758,7 +1765,8 @@ data SDLGPUGraphicsPipelineCreateInfo = SDLGPUGraphicsPipelineCreateInfo
   , pipelineProps     :: SDLPropertiesID
   } deriving (Show, Eq)
 
--- No direct Storable instance. Marshal using helpers.
+-- | Writes a 'SDLGPUGraphicsPipelineCreateInfo' out for the duration of an action, arrays
+-- included. The struct is zeroed first: allocaBytes hands out whatever was in the memory before.
 withGPUGraphicsPipelineCreateInfo :: SDLGPUGraphicsPipelineCreateInfo -> (Ptr () -> IO a) -> IO a
 withGPUGraphicsPipelineCreateInfo SDLGPUGraphicsPipelineCreateInfo{..} f =
   -- Marshal the arrays first, getting pointers and lengths
@@ -1767,6 +1775,7 @@ withGPUGraphicsPipelineCreateInfo SDLGPUGraphicsPipelineCreateInfo{..} f =
   withArrayLen (colorTargets targetInfo) $ \numTargets targetsPtr ->
   -- Allocate space for the main C struct
   allocaBytes #{size SDL_GPUGraphicsPipelineCreateInfo} $ \ptr -> do
+    fillBytes ptr 0 #{size SDL_GPUGraphicsPipelineCreateInfo}
     -- Poke simple fields
     let (SDLGPUShader vsPtr) = vertexShader
     let (SDLGPUShader fsPtr) = fragmentShader
@@ -1792,10 +1801,6 @@ withGPUGraphicsPipelineCreateInfo SDLGPUGraphicsPipelineCreateInfo{..} f =
     #{poke SDL_GPUGraphicsPipelineTargetInfo, num_color_targets} targetInfoPtr (fromIntegral numTargets :: CUInt)
     #{poke SDL_GPUGraphicsPipelineTargetInfo, depth_stencil_format} targetInfoPtr (depthStencilFormat targetInfo)
     #{poke SDL_GPUGraphicsPipelineTargetInfo, has_depth_stencil_target} targetInfoPtr (fromBool (hasDepthStencil targetInfo) :: CBool)
-    -- Poke padding for target_info (assuming original padding fields exist)
-    #{poke SDL_GPUGraphicsPipelineTargetInfo, padding1} targetInfoPtr (0 :: CUChar)
-    #{poke SDL_GPUGraphicsPipelineTargetInfo, padding2} targetInfoPtr (0 :: CUChar)
-    #{poke SDL_GPUGraphicsPipelineTargetInfo, padding3} targetInfoPtr (0 :: CUChar)
 
     -- Pass the fully marshaled pointer
     f (castPtr ptr)
@@ -1803,7 +1808,7 @@ withGPUGraphicsPipelineCreateInfo SDLGPUGraphicsPipelineCreateInfo{..} f =
 -- SDL_GPUComputePipelineCreateInfo
 data SDLGPUComputePipelineCreateInfo = SDLGPUComputePipelineCreateInfo
   { code                      :: Ptr Word8
-  , codeSize                  :: Word32
+  , codeSize                  :: CSize -- Length of the code in bytes; a size_t in C
   , entryPoint                :: String
   , compFormat                    :: SDLGPUShaderFormat
   , numSamplers               :: Word32
@@ -1818,11 +1823,13 @@ data SDLGPUComputePipelineCreateInfo = SDLGPUComputePipelineCreateInfo
   , compProps                     :: SDLPropertiesID
   } deriving (Show, Eq)
 
--- No direct Storable instance. Marshal using 'with'.
+-- | Writes a 'SDLGPUComputePipelineCreateInfo' out for the duration of an action. The struct is
+-- zeroed first: allocaBytes hands out whatever was in the memory before, and C reads every field.
 withGPUComputePipelineCreateInfo :: SDLGPUComputePipelineCreateInfo -> (Ptr () -> IO a) -> IO a
 withGPUComputePipelineCreateInfo SDLGPUComputePipelineCreateInfo{..} f =
   withCString entryPoint $ \cEntrypoint ->
   allocaBytes #{size SDL_GPUComputePipelineCreateInfo} $ \ptr -> do
+    fillBytes ptr 0 #{size SDL_GPUComputePipelineCreateInfo}
     #{poke SDL_GPUComputePipelineCreateInfo, code_size} ptr codeSize
     #{poke SDL_GPUComputePipelineCreateInfo, code} ptr code
     #{poke SDL_GPUComputePipelineCreateInfo, entrypoint} ptr cEntrypoint
