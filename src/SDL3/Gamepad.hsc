@@ -177,6 +177,7 @@ import Foreign.C.Types (CBool(..), CInt(..), CChar(..), CFloat(..), CULLong(..))
 import Foreign.C.String (CString, peekCString, withCString)
 import Foreign.Storable (Storable(..))
 import Foreign.Marshal.Alloc (alloca, free)
+import qualified SDL3.Stdinc as Stdinc
 import Data.Word (Word32, Word16, Word8)
 import Data.Int (Int16)
 import SDL3.GUID (SDLGUID(..))
@@ -395,14 +396,18 @@ sdlGetGamepadMappings = alloca $ \countPtr -> do
   free ptr
   return $ takeWhile (not . null) strs
 
--- | Get gamepad mapping for GUID
-foreign import ccall "SDL_GetGamepadMappingForGUID"
+-- | Get gamepad mapping for GUID. SDL takes the GUID by value, which the FFI cannot pass; a C
+-- helper reads it from the bytes. The string SDL returns is freed here.
+foreign import ccall "wrapper_SDL_GetGamepadMappingForGUID"
   sdlGetGamepadMappingForGUIDRaw :: Ptr SDLGUID -> IO CString
 
 sdlGetGamepadMappingForGUID :: SDLGUID -> IO (Maybe String)
 sdlGetGamepadMappingForGUID guid = with guid $ \ptr -> do
   cstr <- sdlGetGamepadMappingForGUIDRaw ptr
-  if cstr == nullPtr then return Nothing else Just <$> peekCString cstr
+  if cstr == nullPtr then return Nothing else do
+    mapping <- peekCString cstr
+    Stdinc.free cstr
+    return (Just mapping)
 
 -- | Get current mapping of a gamepad
 foreign import ccall "SDL_GetGamepadMapping"
@@ -473,9 +478,15 @@ sdlGetGamepadPlayerIndexForID :: SDLJoystickID -> IO Int
 sdlGetGamepadPlayerIndexForID (SDLJoystickID jid) = do
   fromIntegral <$> sdlGetGamepadPlayerIndexForID_ jid
 
--- | Get GUID by ID
-foreign import ccall "SDL_GetGamepadGUIDForID"
-  sdlGetGamepadGUIDForID :: Word32 -> IO (Ptr SDLGUID)
+-- | Get GUID by ID. SDL returns the GUID by value, which the FFI cannot receive; a C helper
+-- copies it out.
+foreign import ccall "wrapper_SDL_GetGamepadGUIDForID"
+  c_sdlGetGamepadGUIDForID :: SDLJoystickID -> Ptr SDLGUID -> IO ()
+
+sdlGetGamepadGUIDForID :: SDLJoystickID -> IO SDLGUID
+sdlGetGamepadGUIDForID joystickID = alloca $ \out -> do
+  c_sdlGetGamepadGUIDForID joystickID out
+  peek out
 
 -- | Get vendor ID by ID
 foreign import ccall "SDL_GetGamepadVendorForID"

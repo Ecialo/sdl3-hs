@@ -43,6 +43,14 @@
 * `shaderCodeSize`, `codeSize` and the size `sdlLoadFile` returns are `CSize`, the width of
   `size_t`.
 * New test suite `struct-marshalling`.
+* SDL passes `SDL_GUID` and `SDL_FColor` by value, which the FFI cannot do, and the bindings
+  passed a pointer in their place. Six C helpers in `cbits/helpers.c` take the 16 bytes or
+  the color through a pointer, and the bindings use them:
+  `sdlGetJoystickGUID` and `sdlGetJoystickGUIDForID` return an `SDLGUID` instead of the
+  pointer SDL never returned, `sdlGetGamepadGUIDForID` takes an `SDLJoystickID` and returns
+  an `SDLGUID`, `sdlGetJoystickGUIDInfo` takes an `SDLGUID`, and
+  `sdlGetGamepadMappingForGUID` frees the mapping it returns with `SDL_free`.
+  `sdlSetGPUBlendConstants` keeps its signature.
 
 ## 0.1.0.0 -- YYYY-mm-dd
 

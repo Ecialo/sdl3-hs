@@ -5,14 +5,6 @@
 # on the current platform (the lists below include names that only some platforms declare).
 # A name leaves this file when its import is fixed; nothing here is safe to call as it stands.
 
-# Structs passed or returned by value where the binding uses a pointer (ingest/03, items 2, 3, 7)
-SDL_GetGamepadGUIDForID            returns SDL_GUID by value; the binding reads the result as a pointer
-SDL_GetJoystickGUID                same
-SDL_GetJoystickGUIDForID           same
-SDL_GetGamepadMappingForGUID       takes SDL_GUID by value; the binding passes a pointer to it
-SDL_GetJoystickGUIDInfo            same
-SDL_SetGPUBlendConstants           takes SDL_FColor by value; the binding passes a pointer to it
-
 # Cannot be called through the FFI
 SDL_SetErrorV                      takes va_list
 

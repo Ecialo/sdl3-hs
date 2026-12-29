@@ -18,6 +18,42 @@ void wrapper_SDL_StringToGUID(const char *pchGUID, Uint8 *guid_data) {
   memcpy(guid_data, guid.data, 16);
 }
 
+// SDL_GUID travels by value in these calls, which the FFI cannot do: the GUID is passed in and
+// returned through 16 bytes of storage.
+void wrapper_SDL_GetJoystickGUID(SDL_Joystick *joystick, Uint8 *out16) {
+  SDL_GUID guid = SDL_GetJoystickGUID(joystick);
+  memcpy(out16, guid.data, 16);
+}
+
+void wrapper_SDL_GetJoystickGUIDForID(SDL_JoystickID instance_id, Uint8 *out16) {
+  SDL_GUID guid = SDL_GetJoystickGUIDForID(instance_id);
+  memcpy(out16, guid.data, 16);
+}
+
+void wrapper_SDL_GetGamepadGUIDForID(SDL_JoystickID instance_id, Uint8 *out16) {
+  SDL_GUID guid = SDL_GetGamepadGUIDForID(instance_id);
+  memcpy(out16, guid.data, 16);
+}
+
+// The result is SDL-allocated: free it with SDL_free.
+char *wrapper_SDL_GetGamepadMappingForGUID(const Uint8 *guid16) {
+  SDL_GUID guid;
+  memcpy(guid.data, guid16, 16);
+  return SDL_GetGamepadMappingForGUID(guid);
+}
+
+void wrapper_SDL_GetJoystickGUIDInfo(const Uint8 *guid16, Uint16 *vendor, Uint16 *product,
+                                     Uint16 *version, Uint16 *crc16) {
+  SDL_GUID guid;
+  memcpy(guid.data, guid16, 16);
+  SDL_GetJoystickGUIDInfo(guid, vendor, product, version, crc16);
+}
+
+// SDL_FColor travels by value, which the FFI cannot pass.
+void wrapper_SDL_SetGPUBlendConstants(SDL_GPURenderPass *render_pass, const SDL_FColor *color) {
+  SDL_SetGPUBlendConstants(render_pass, *color);
+}
+
 // Haskell-friendly wrapper for SDL_RenderDebugTextFormat
 void wrapper_SDL_RenderDebugTextFormat(SDL_Renderer *renderer, float x, float y, const char *str) {
     SDL_RenderDebugTextFormat(renderer, x, y, "%s", str);

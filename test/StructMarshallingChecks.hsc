@@ -1,7 +1,8 @@
 {-# LANGUAGE ForeignFunctionInterface #-}
--- | The checks behind the struct-marshalling test suite: the structs the library writes out by
+-- | The checks behind the struct-marshalling test suite. The structs the library writes out by
 -- hand say what the Haskell value said, field by field, and the bytes no field covers are zero,
--- even when the memory the RTS hands out is not.
+-- even when the memory the RTS hands out is not. The values SDL passes by value come through
+-- the C helpers intact.
 module StructMarshallingChecks
   ( Check (..)
   , Outcome (..)
@@ -12,13 +13,14 @@ module StructMarshallingChecks
 
 import Control.Monad (forM_)
 import Data.List (intercalate, sort)
-import Data.Word (Word8)
-import Foreign (Ptr, allocaBytes, fillBytes, withForeignPtr)
+import Data.Word (Word16, Word8)
+import Foreign (Ptr, allocaBytes, fillBytes, nullFunPtr, with, withForeignPtr)
 import Foreign.C.Types (CInt, CSize, CUInt)
 import Foreign.ForeignPtr (mallocForeignPtrBytes)
+import Foreign.Marshal.Alloc (alloca)
 import Foreign.Marshal.Array (peekArray, withArrayLen)
 import Foreign.Ptr (castPtr, nullPtr, plusPtr)
-import Foreign.Storable (Storable (peek), peekByteOff)
+import Foreign.Storable (Storable (peek, poke), peekByteOff)
 import System.Directory (getTemporaryDirectory, removeFile)
 import System.FilePath ((</>))
 import System.IO (IOMode (WriteMode), hPutBuf, withBinaryFile)
@@ -38,6 +40,10 @@ checks =
   , Check "graphics pipeline target info: padding is zero" targetInfoCheck
   , Check "vertex input state: arrays and counts" vertexInputStateCheck
   , Check "sdlLoadFile: the size is a size_t" loadFile
+  , Check "GUID: a virtual gamepad's GUID carries its vendor and product" gamepadGuid
+  , Check "GUID: sdlGetJoystickGUIDInfo reads vendor and product back" guidInfo
+  , Check "GUID: the Xbox controller mapping comes back as a non-empty string" gamepadMapping
+  , Check "blend constants: a call without a render pass is refused, not crashed" blendConstants
   ]
 
 ------------------------------------------------------------------------
@@ -264,3 +270,116 @@ loadFile = do
                  else Pass
   removeFile path
   return outcome
+
+------------------------------------------------------------------------
+-- Values SDL passes by value
+
+-- | The gamepad subsystem, for the duration of an action. Needs no hardware.
+withJoysticks :: IO Outcome -> IO Outcome
+withJoysticks action = do
+  ok <- sdlInitSubSystem [SDL_INIT_GAMEPAD]
+  if not ok
+    then Fail . ("SDL_InitSubSystem(SDL_INIT_GAMEPAD) failed: " ++) <$> sdlGetError
+    else do
+      outcome <- action
+      sdlQuitSubSystem [SDL_INIT_GAMEPAD]
+      return outcome
+
+-- | Attaches a virtual gamepad: a joystick with known vendor and product IDs, no hardware.
+withVirtualGamepad :: (SDLJoystickID -> IO Outcome) -> IO Outcome
+withVirtualGamepad action = withJoysticks $
+  with virtualGamepad $ \desc -> do
+    joystickID <- sdlAttachVirtualJoystick desc
+    if joystickID == SDLJoystickID 0
+      then Fail . ("SDL_AttachVirtualJoystick failed: " ++) <$> sdlGetError
+      else do
+        outcome <- action joystickID
+        _ <- sdlDetachVirtualJoystick joystickID
+        return outcome
+
+virtualGamepad :: SDLVirtualJoystickDesc
+virtualGamepad = SDLVirtualJoystickDesc
+  { virtualVersion = #{size SDL_VirtualJoystickDesc}
+  , virtualType = SDL_JOYSTICK_TYPE_GAMEPAD
+  , virtualVendorID = vendorID
+  , virtualProductID = productID
+  , virtualNAxes = 6
+  , virtualNButtons = 17
+  , virtualNBalls = 0
+  , virtualNHats = 0
+  , virtualNTouchpads = 0
+  , virtualNSensors = 0
+  , virtualButtonMask = 0x1FFFF
+  , virtualAxisMask = 0x3F
+  , virtualName = "sdl3-hs virtual gamepad"
+  , virtualTouchpads = []
+  , virtualSensors = []
+  , virtualUserdata = nullPtr
+  , virtualUpdate = nullFunPtr
+  , virtualSetPlayerIdx = nullFunPtr
+  , virtualRumble = nullFunPtr
+  , virtualRumbleTrig = nullFunPtr
+  , virtualSetLED = nullFunPtr
+  , virtualSendEffect = nullFunPtr
+  , virtualSetSensors = nullFunPtr
+  , virtualCleanup = nullFunPtr
+  }
+
+vendorID, productID :: Word16
+vendorID = 0x1234
+productID = 0x5678
+
+-- | A GUID is 16 bytes; the vendor ID sits in bytes 4 and 5, the product ID in 8 and 9, both
+-- little-endian.
+guidProblems :: SDLGUID -> [String]
+guidProblems (SDLGUID bytes)
+  | length bytes /= 16 = ["the GUID has " ++ show (length bytes) ++ " bytes"]
+  | otherwise =
+      [ "vendor ID bytes are " ++ show (take 2 (drop 4 bytes)) | take 2 (drop 4 bytes) /= le16 vendorID ]
+      ++ [ "product ID bytes are " ++ show (take 2 (drop 8 bytes)) | take 2 (drop 8 bytes) /= le16 productID ]
+
+le16 :: Word16 -> [Word8]
+le16 w = [fromIntegral w, fromIntegral (w `div` 256)]
+
+gamepadGuid :: IO Outcome
+gamepadGuid = withVirtualGamepad $ \joystickID -> do
+  fromJoystick <- sdlGetJoystickGUIDForID joystickID
+  fromGamepad <- sdlGetGamepadGUIDForID joystickID
+  text <- sdlGUIDToString fromJoystick
+  return $ judge'
+    (guidProblems fromJoystick
+     ++ [ "the gamepad GUID differs from the joystick GUID: " ++ show fromGamepad | fromGamepad /= fromJoystick ]
+     ++ [ "as text: " ++ show text ++ ", expected 32 hex digits" | length text /= 32 || not (all (`elem` "0123456789abcdef") text) ])
+
+-- | Found problems are failures; none is a pass. These checks do not depend on dirty memory.
+judge' :: [String] -> Outcome
+judge' [] = Pass
+judge' problems = Fail (intercalate "; " problems)
+
+guidInfo :: IO Outcome
+guidInfo = withVirtualGamepad $ \joystickID -> do
+  guid <- sdlGetJoystickGUIDForID joystickID
+  (vendor', product', _, _) <- alloca $ \v -> alloca $ \p -> alloca $ \ver -> alloca $ \crc -> do
+    mapM_ (\q -> poke q (0xFFFF :: Word16)) [v, p, ver, crc]
+    sdlGetJoystickGUIDInfo guid v p ver crc
+    (,,,) <$> peek v <*> peek p <*> peek ver <*> peek crc
+  return $ judge'
+    ([ "vendor is " ++ show vendor' | vendor' /= vendorID ]
+     ++ [ "product is " ++ show product' | product' /= productID ])
+
+gamepadMapping :: IO Outcome
+gamepadMapping = withJoysticks $ do
+  guid <- sdlStringToGUID "030000005e0400008e02000010010000"
+  mapping <- sdlGetGamepadMappingForGUID guid
+  return $ case mapping of
+    Just m | not (null m) -> Pass
+    other -> Fail ("got " ++ show other)
+
+-- | SDL_FColor goes through a C helper. Without a render pass SDL refuses the call before it
+-- reads the color; the check is that the call comes back at all and says why.
+blendConstants :: IO Outcome
+blendConstants = do
+  _ <- sdlGetError
+  sdlSetGPUBlendConstants (SDLGPURenderPass nullPtr) (SDLFColor 1 0 0 1)
+  err <- sdlGetError
+  return $ if null err then Fail "no error was reported for a missing render pass" else Pass

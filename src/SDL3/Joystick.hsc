@@ -120,6 +120,7 @@ import Foreign.C.Types (CBool(..), CInt(..), CFloat(..))
 import Foreign.C.String (CString, newCString)
 import Foreign.Storable (Storable(..))
 import Foreign.Marshal.Alloc (alloca, free)
+import Foreign.Marshal.Utils (with)
 import Foreign.Marshal.Array (peekArray, pokeArray, newArray)
 import Data.Word
 import Data.Int (Int16)
@@ -306,9 +307,15 @@ foreign import ccall "SDL_GetJoystickPathForID"
 foreign import ccall "SDL_GetJoystickPlayerIndexForID"
   sdlGetJoystickPlayerIndexForID :: SDLJoystickID -> IO CInt
 
--- | Get GUID by ID
-foreign import ccall "SDL_GetJoystickGUIDForID"
-  sdlGetJoystickGUIDForID :: SDLJoystickID -> IO (Ptr SDLGUID)
+-- | Get GUID by ID. SDL returns the GUID by value, which the FFI cannot receive; a C helper
+-- copies it out.
+foreign import ccall "wrapper_SDL_GetJoystickGUIDForID"
+  c_sdlGetJoystickGUIDForID :: SDLJoystickID -> Ptr SDLGUID -> IO ()
+
+sdlGetJoystickGUIDForID :: SDLJoystickID -> IO SDLGUID
+sdlGetJoystickGUIDForID joystickID = alloca $ \out -> do
+  c_sdlGetJoystickGUIDForID joystickID out
+  peek out
 
 -- | Get vendor by ID
 foreign import ccall "SDL_GetJoystickVendorForID"
@@ -407,9 +414,15 @@ foreign import ccall "SDL_GetJoystickPlayerIndex"
 foreign import ccall "SDL_SetJoystickPlayerIndex"
   sdlSetJoystickPlayerIndex :: Ptr SDLJoystick -> CInt -> IO CBool
 
--- | Get joystick GUID
-foreign import ccall "SDL_GetJoystickGUID"
-  sdlGetJoystickGUID :: Ptr SDLJoystick -> IO (Ptr SDLGUID)
+-- | Get joystick GUID. SDL returns the GUID by value, which the FFI cannot receive; a C helper
+-- copies it out.
+foreign import ccall "wrapper_SDL_GetJoystickGUID"
+  c_sdlGetJoystickGUID :: Ptr SDLJoystick -> Ptr SDLGUID -> IO ()
+
+sdlGetJoystickGUID :: Ptr SDLJoystick -> IO SDLGUID
+sdlGetJoystickGUID joystick = alloca $ \out -> do
+  c_sdlGetJoystickGUID joystick out
+  peek out
 
 -- | Get joystick vendor
 foreign import ccall "SDL_GetJoystickVendor"
@@ -435,9 +448,14 @@ foreign import ccall "SDL_GetJoystickSerial"
 foreign import ccall "SDL_GetJoystickType"
   sdlGetJoystickType :: Ptr SDLJoystick -> IO CInt
 
--- | Get GUID info
-foreign import ccall "SDL_GetJoystickGUIDInfo"
-  sdlGetJoystickGUIDInfo :: Ptr SDLGUID -> Ptr Word16 -> Ptr Word16 -> Ptr Word16 -> Ptr Word16 -> IO ()
+-- | Get GUID info. SDL takes the GUID by value, which the FFI cannot pass; a C helper reads it
+-- from the bytes.
+foreign import ccall "wrapper_SDL_GetJoystickGUIDInfo"
+  c_sdlGetJoystickGUIDInfo :: Ptr SDLGUID -> Ptr Word16 -> Ptr Word16 -> Ptr Word16 -> Ptr Word16 -> IO ()
+
+sdlGetJoystickGUIDInfo :: SDLGUID -> Ptr Word16 -> Ptr Word16 -> Ptr Word16 -> Ptr Word16 -> IO ()
+sdlGetJoystickGUIDInfo guid vendor product version crc16 =
+  with guid $ \ptr -> c_sdlGetJoystickGUIDInfo ptr vendor product version crc16
 
 -- | Check if joystick is connected
 foreign import ccall "SDL_JoystickConnected"

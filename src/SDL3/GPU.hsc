@@ -2536,8 +2536,9 @@ sdlSetGPUScissor :: SDLGPURenderPass -> SDLRect -> IO ()
 sdlSetGPUScissor (SDLGPURenderPass rp) scissor =
   with scissor $ c_sdlSetGPUScissor rp
 
--- | Sets the current blend constants.
-foreign import ccall unsafe "SDL_SetGPUBlendConstants"
+-- | Sets the current blend constants. SDL takes the color by value, which the FFI cannot pass; a
+-- C helper passes it through.
+foreign import ccall unsafe "wrapper_SDL_SetGPUBlendConstants"
   c_sdlSetGPUBlendConstants :: Ptr SDLGPURenderPass -> Ptr SDLFColor -> IO ()
 
 sdlSetGPUBlendConstants :: SDLGPURenderPass -> SDLFColor -> IO ()
