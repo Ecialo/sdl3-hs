@@ -1,0 +1,43 @@
+# Mismatches between a foreign import and its C prototype that the ffi-signatures test knows about.
+#
+# A line is `<C name> <reason>`; a line starting with # is a comment. The test fails on any
+# critical mismatch that is not listed here, and notes a listed name that matches its prototype
+# on the current platform (the lists below include names that only some platforms declare).
+# A name leaves this file when its import is fixed; nothing here is safe to call as it stands.
+
+# Structs passed or returned by value where the binding uses a pointer (ingest/03, items 2, 3, 7)
+SDL_GetGamepadGUIDForID            returns SDL_GUID by value; the binding reads the result as a pointer
+SDL_GetJoystickGUID                same
+SDL_GetJoystickGUIDForID           same
+SDL_GetGamepadMappingForGUID       takes SDL_GUID by value; the binding passes a pointer to it
+SDL_GetJoystickGUIDInfo            same
+SDL_SetGPUBlendConstants           takes SDL_FColor by value; the binding passes a pointer to it
+
+# Cannot be called through the FFI
+SDL_SetErrorV                      takes va_list
+
+# SDL 3.2 -> 3.4 drift
+SDL_GetWindowOpacity               3.4 returns float instead of writing through a float *
+SDL_GetWindowProgressValue         same
+SDL_GetWindowProgressState         3.4 returns the state instead of writing through an int *
+SDL_GetWindowFlags                 flags are Uint64 since 3.4; the binding reads 4 bytes
+
+# Not in the SDL headers any more
+SDL_SetAudioIterationCallbacks     removed before 3.4; the symbol does not exist in the library
+
+# Defined in cbits, but without a prototype in include/helpers.h
+hs_stbi_loadf_wrapper              cbits/stb_image_wrapper.c
+wrapper_SDL_TriggerBreakpoint      cbits/helpers.c
+wrapper_SDL_CompilerBarrier        cbits/helpers.c
+wrapper_SDL_MemoryBarrierRelease   cbits/helpers.c
+wrapper_SDL_MemoryBarrierAcquire   cbits/helpers.c
+wrapper_SDL_CPUPauseInstruction    cbits/helpers.c
+
+# Dead code added with the 3.3 bindings: never exported, and the C side was never written
+wrapper_SDL_GetWindowSurface            SDL3.Video
+wrapper_SDL_UpdateWindowSurfaceRects    SDL3.Video
+wrapper_SDL_GetGrabbedWindow            SDL3.Video
+wrapper_SDL_SetWindowMouseRect          SDL3.Video
+wrapper_SDL_GetWindowMouseRect          SDL3.Video
+wrapper_SDL_SetWindowHitTest            SDL3.Video
+wrapper_SDL_GL_GetCurrentWindow         SDL3.Video

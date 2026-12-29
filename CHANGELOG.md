@@ -28,6 +28,12 @@
 * `sdlSetAudioStreamGetCallback`, `sdlSetAudioStreamPutCallback`,
   `sdlPutAudioStreamDataNoCopy` and `sdlSetAudioIterationCallbacks` are exported.
 * New module `SDL3.Callback` and test suite `callback-lifecycle`.
+* New test suite `ffi-signatures`. It casts every `foreign import ccall` in `src/` to
+  its Haskell signature in front of the C compiler, reads the real prototype back from
+  clang and compares the two position by position: pointer, integer width, float, bool,
+  arity, structs passed by value. It needs clang and the SDL headers, not the library.
+  The 25 mismatches it finds today are listed in `test/ffi-signatures-known.txt` with
+  their reasons; an unlisted one fails the test.
 
 ## 0.1.0.0 -- YYYY-mm-dd
 
