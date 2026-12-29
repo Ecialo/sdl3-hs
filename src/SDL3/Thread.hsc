@@ -75,7 +75,7 @@ import Foreign.Ptr
 import Foreign.Storable (Storable) -- Added Storable
 import Foreign.Marshal.Utils (toBool) -- Added toBool
 import Data.Word
-import SDL3.Atomic (SDLAtomicInt(..)) -- Assuming defined as newtype SDLAtomicInt (Ptr SDL_AtomicInt)
+import SDL3.Atomic (SDLAtomicInt)
 import SDL3.Properties (SDLPropertiesID)
 import SDL3.Stdinc (SDLCall) -- Assuming defined as Ptr () or FunPtr
 
@@ -89,9 +89,10 @@ newtype SDLThread = SDLThread (Ptr SDL_Thread)
 -- | A unique numeric ID that identifies a thread.
 type SDLThreadID = Word64
 
--- | Thread local storage ID handle. Wraps SDL_AtomicInt.
--- Use pattern matching or accessor if SDLAtomicInt is a record.
-type SDLTLSID = SDLAtomicInt -- Keep as is, relies on SDL.Atomic definition
+-- | A thread local storage ID: an 'SDLAtomicInt' that SDL fills in the first time it is used.
+-- The cell has to live as long as the threads that use it, so it is passed by pointer; create
+-- it with @new (SDLAtomicInt 0)@ and free it when the threads are done.
+type SDLTLSID = SDLAtomicInt
 
 -- | The function passed to 'sdlCreateThread' as the new thread's entry point.
 -- The function takes the userdata pointer and returns an exit status code.
@@ -225,21 +226,20 @@ sdlDetachThread (SDLThread threadPtr) = c_sdlDetachThread threadPtr
 
 -- | Get the current thread's value associated with a thread local storage ID.
 foreign import ccall unsafe "SDL_GetTLS"
-  c_sdlGetTLS :: Ptr SDLAtomicInt -> IO (Ptr ()) -- Takes Ptr SDL_AtomicInt
+  c_sdlGetTLS :: Ptr SDLTLSID -> IO (Ptr ())
 
--- Assumes SDLAtomicInt is newtype SDLAtomicInt (Ptr SDL_AtomicInt)
-sdlGetTLS :: SDLTLSID -> IO (Ptr ())
-sdlGetTLS (SDLAtomicInt tlsPtr) = c_sdlGetTLS tlsPtr
+-- | Get the current thread's value associated with a thread local storage ID.
+sdlGetTLS :: Ptr SDLTLSID -> IO (Ptr ())
+sdlGetTLS = c_sdlGetTLS
 
 -- | Set the current thread's value associated with a thread local storage ID.
 -- Returns True on success, False on failure.
 foreign import ccall unsafe "SDL_SetTLS"
-  c_sdlSetTLS :: Ptr SDLAtomicInt -> Ptr () -> SDLTLSDestructorCallback -> IO CBool -- Returns CBool
+  c_sdlSetTLS :: Ptr SDLTLSID -> Ptr () -> SDLTLSDestructorCallback -> IO CBool
 
--- Assumes SDLAtomicInt is newtype SDLAtomicInt (Ptr SDL_AtomicInt)
-sdlSetTLS :: SDLTLSID -> Ptr () -> Maybe SDLTLSDestructorCallback -> IO Bool
-sdlSetTLS (SDLAtomicInt tlsPtr) value mDestructor =
-  toBool <$> c_sdlSetTLS tlsPtr value (maybe nullFunPtr id mDestructor)
+sdlSetTLS :: Ptr SDLTLSID -> Ptr () -> Maybe SDLTLSDestructorCallback -> IO Bool
+sdlSetTLS tls value mDestructor =
+  toBool <$> c_sdlSetTLS tls value (maybe nullFunPtr id mDestructor)
 
 -- | Cleanup all TLS data for this thread.
 foreign import ccall unsafe "SDL_CleanupTLS"

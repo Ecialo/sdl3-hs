@@ -15,12 +15,14 @@ module StructMarshallingChecks
 import Control.Exception (SomeException, try)
 import Control.Monad (forM_)
 import Data.List (intercalate, sort)
-import Data.Word (Word16, Word8)
+import Data.Word (Word16, Word32, Word8)
 import Foreign (Ptr, allocaBytes, fillBytes, nullFunPtr, with, withForeignPtr)
 import Foreign.C.Types (CFloat, CInt, CSize, CUInt)
 import Foreign.ForeignPtr (mallocForeignPtrBytes)
 import Foreign.Marshal.Alloc (alloca)
+import qualified Foreign.Marshal.Alloc as Alloc
 import Foreign.Marshal.Array (peekArray, withArrayLen)
+import Foreign.Marshal.Utils (new)
 import Foreign.Ptr (castPtr, nullPtr, plusPtr)
 import Foreign.Storable (Storable (..), peekByteOff)
 import System.Directory (getTemporaryDirectory, removeFile)
@@ -66,6 +68,9 @@ checks =
   , Check "surface: a created surface reads back whole" surfaceFields
   , Check "display mode: nine fields round-trip, and a real mode reads back" displayModeFields
   , Check "rects: equal within FLT_EPSILON, the value C defines" rectsEpsilon
+  , Check "atomics: 4 bytes wide, and a write stays inside" atomicLayout
+  , Check "atomics: SDL's functions work on a with-allocated value" atomicOperations
+  , Check "TLS: two IDs hold two independent values" tlsIndependent
   ]
 
 ------------------------------------------------------------------------
@@ -587,3 +592,75 @@ rectsEpsilon = do
       | scaled /= 512 || sdlFltEpsilon /= epsilon ]
      ++ [ "a shift of FLT_EPSILON / 2 counts as different" | not (sdlRectsEqualFloat a (SDLFRect (epsilon / 2) 0 1 1)) ]
      ++ [ "a shift of 2 FLT_EPSILON counts as equal" | sdlRectsEqualFloat a (SDLFRect (epsilon * 2) 0 1 1) ])
+
+------------------------------------------------------------------------
+-- Atomics and TLS
+
+-- | SDL_AtomicInt and SDL_AtomicU32 are 4 bytes. The types used to hold a pointer: sizeOf said
+-- 4 while peek and poke went through a Ptr, 8 bytes wide, so a write ran over what followed
+-- and a read pulled half of the next object in.
+atomicLayout :: IO Outcome
+atomicLayout = allocaBytes 24 $ \p -> do
+  fillBytes p 0xCA 24
+  let q = p `plusPtr` 4 :: Ptr SDLAtomicInt
+      r = p `plusPtr` 16 :: Ptr SDLAtomicU32
+  poke q (SDLAtomicInt 0x11223344)
+  poke r (SDLAtomicU32 0x55667788)
+  back <- peek q
+  backU <- peek r
+  bytes <- peekArray 24 (castPtr p) :: IO [Word8]
+  cInt <- #{peek SDL_AtomicInt, value} (castPtr q) :: IO CInt
+  cU32 <- #{peek SDL_AtomicU32, value} (castPtr r) :: IO Word32
+  let wanted = replicate 4 0xCA ++ [0x44, 0x33, 0x22, 0x11] ++ replicate 8 0xCA
+               ++ [0x88, 0x77, 0x66, 0x55] ++ replicate 4 0xCA
+  return $ judge'
+    ( sizeProblems #{size SDL_AtomicInt} #{alignment SDL_AtomicInt}
+        (sizeOf (undefined :: SDLAtomicInt)) (alignment (undefined :: SDLAtomicInt))
+    ++ sizeProblems #{size SDL_AtomicU32} #{alignment SDL_AtomicU32}
+        (sizeOf (undefined :: SDLAtomicU32)) (alignment (undefined :: SDLAtomicU32))
+    ++ [ "the int reads back as " ++ show back | back /= SDLAtomicInt 0x11223344 ]
+    ++ [ "the U32 reads back as " ++ show backU | backU /= SDLAtomicU32 0x55667788 ]
+    ++ [ "C reads " ++ show (cInt, cU32) | cInt /= 0x11223344 || cU32 /= 0x55667788 ]
+    ++ [ "the bytes around and between are " ++ show bytes | bytes /= wanted ] )
+
+-- | The atomic functions take a pointer to the storage; with hands them one.
+atomicOperations :: IO Outcome
+atomicOperations = with (SDLAtomicInt 5) $ \p -> with (SDLAtomicU32 7) $ \u -> do
+  added <- sdlAddAtomicInt p 10
+  swapped <- sdlCompareAndSwapAtomicInt p 15 20
+  stale <- sdlCompareAndSwapAtomicInt p 15 30
+  final <- sdlGetAtomicInt p
+  _ <- sdlSetAtomicU32 u 9
+  u' <- sdlCompareAndSwapAtomicU32 u 9 11
+  finalU <- sdlGetAtomicU32 u
+  return $ judge'
+    -- sdlAddAtomicInt returns the value before the add
+    ([ "sdlAddAtomicInt returned " ++ show added | added /= 5 ]
+     ++ [ "the swap against 15 did not happen" | swapped == 0 ]
+     ++ [ "a swap against a stale value went through" | stale /= 0 ]
+     ++ [ "the value ends as " ++ show final | final /= 20 ]
+     ++ [ "the U32 swap against 9 did not happen" | u' == 0 ]
+     ++ [ "the U32 ends as " ++ show finalU | finalU /= 11 ])
+
+-- | An ID is an SDLAtomicInt cell that SDL fills in; two cells are two slots.
+tlsIndependent :: IO Outcome
+tlsIndependent = do
+  first <- new (SDLAtomicInt 0)
+  second <- new (SDLAtomicInt 0)
+  x <- new (0 :: CInt)
+  y <- new (1 :: CInt)
+  setFirst <- sdlSetTLS first (castPtr x) Nothing
+  secondBefore <- sdlGetTLS second
+  setSecond <- sdlSetTLS second (castPtr y) Nothing
+  getFirst <- sdlGetTLS first
+  getSecond <- sdlGetTLS second
+  sdlCleanupTLS
+  mapM_ Alloc.free [first, second]
+  Alloc.free x
+  Alloc.free y
+  return $ judge'
+    ([ "SDL_SetTLS refused the first ID" | not setFirst ]
+     ++ [ "the second ID already held the first value" | secondBefore /= nullPtr ]
+     ++ [ "SDL_SetTLS refused the second ID" | not setSecond ]
+     ++ [ "the IDs do not keep their own values: " ++ show [getFirst, getSecond]
+        | getFirst /= castPtr x || getSecond /= castPtr y ])

@@ -69,6 +69,13 @@
   the rectangles were compared exactly.
 * `sdlDrawGPUIndexedPrimitives` takes the vertex offset as `Int32`: it is added to each index
   and may be negative.
+* `SDLAtomicInt` and `SDLAtomicU32` are 4-byte values, `SDLAtomicInt { sdlAtomicIntValue ::
+  CInt }` and `SDLAtomicU32 { sdlAtomicU32Value :: Word32 }`, with `Storable` instances that
+  read and write those 4 bytes. They used to hold a pointer while `sizeOf` said 4, so every
+  `peek` and `poke` reached 4 bytes past the value. Allocate one with
+  `new (SDLAtomicInt 0)` or `with`.
+* `sdlGetTLS` and `sdlSetTLS` take a `Ptr SDLTLSID`, the cell that SDL fills in; it has to
+  outlive the threads that use it. `SDLTLSID` is `SDLAtomicInt`.
 
 ## 0.1.0.0 -- YYYY-mm-dd
 

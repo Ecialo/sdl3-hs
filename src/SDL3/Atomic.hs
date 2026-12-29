@@ -68,10 +68,13 @@ import Data.Word
 -- | An atomic spinlock.
 type SDLSpinLock = CInt
 
--- Pointer wrappers
-newtype SDLAtomicInt = SDLAtomicInt (Ptr SDLAtomicInt)
+-- | An atomic integer: the storage the atomic functions below take a pointer to. Allocate it
+-- with @new (SDLAtomicInt 0)@ or put it on the stack with 'with'; it is 4 bytes, as in C.
+data SDLAtomicInt = SDLAtomicInt { sdlAtomicIntValue :: CInt }
   deriving (Show, Eq)
-newtype SDLAtomicU32 = SDLAtomicU32 (Ptr SDLAtomicU32) 
+
+-- | An atomic 32-bit unsigned integer, the storage behind SDL_AtomicU32. 4 bytes, as in C.
+data SDLAtomicU32 = SDLAtomicU32 { sdlAtomicU32Value :: Word32 }
   deriving (Show, Eq)
 
 -- Spinlock Functions
@@ -173,7 +176,8 @@ foreign import ccall unsafe "SDL_SetAtomicPointer"
 foreign import ccall unsafe "SDL_GetAtomicPointer"
   sdlGetAtomicPointer :: Ptr (Ptr a) -> IO (Ptr b)
 
--- Make the atomic types instances of Storable
+-- The two are 4 bytes in C, and the instances read and write exactly that much. They used to
+-- hold a pointer: sizeOf said 4 while peek and poke went through a Ptr, 8 bytes wide.
 instance Storable SDLAtomicInt where
   sizeOf _ = sizeOf (undefined :: CInt)
   alignment _ = alignment (undefined :: CInt)
