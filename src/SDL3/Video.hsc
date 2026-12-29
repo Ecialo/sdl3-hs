@@ -67,6 +67,20 @@ module SDL3.Video
     sdlGetWindowSizeInPixels,
     sdlShowWindow,
     sdlHideWindow,
+    sdlSetWindowOpacity,
+    sdlGetWindowOpacity,
+    sdlSetWindowProgressState,
+    sdlGetWindowProgressState,
+    sdlSetWindowProgressValue,
+    sdlGetWindowProgressValue,
+    sdlGetWindowSurface,
+    sdlUpdateWindowSurface,
+    sdlUpdateWindowSurfaceRects,
+    sdlGetGrabbedWindow,
+    sdlSetWindowMouseRect,
+    sdlGetWindowMouseRect,
+    sdlSetWindowHitTest,
+    sdlGLGetCurrentWindow,
 
     -- * Display Management
     sdlGetNumVideoDrivers,
@@ -141,7 +155,7 @@ import SDL3.Pixels (SDLPixelFormat(..), cUIntToPixelFormat, pixelFormatToCUInt)
 import SDL3.Properties (SDLPropertiesID)
 import SDL3.Surface (SDLSurface)
 import Data.Bits
-import Data.Word (Word8)
+import Data.Word (Word8, Word64)
 import Foreign.Marshal.Array (peekArray)
 import Foreign.Marshal.Utils (fromBool, with, maybeWith)
 
@@ -215,8 +229,8 @@ instance Storable SDLDisplayMode where
     (# poke SDL_DisplayMode, refresh_rate_denominator ) ptr (fromIntegral den :: CInt)
     (# poke SDL_DisplayMode, internal ) ptr internal
 
--- | Window flags (bitfield).
-newtype SDLWindowFlags = SDLWindowFlags CUInt
+-- | Window flags (bitfield). An @Uint64@ in C.
+newtype SDLWindowFlags = SDLWindowFlags Word64
   deriving newtype (Show, Eq, Bits, Num, Storable)
 
 pattern SDL_WINDOW_FULLSCREEN         = SDLWindowFlags (#const SDL_WINDOW_FULLSCREEN)
@@ -343,12 +357,12 @@ sdlWindowHasSurface :: SDLWindow -> IO Bool
 sdlWindowHasSurface (SDLWindow ptr) = cToBool <$> c_sdlWindowHasSurface ptr
 
 -- | Get the window's surface.
-foreign import ccall unsafe "wrapper_SDL_GetWindowSurface"
-  c_wrapper_SDL_GetWindowSurface :: Ptr SDLWindow -> IO (Ptr SDLSurface)
+foreign import ccall unsafe "SDL_GetWindowSurface"
+  c_sdlGetWindowSurface :: Ptr SDLWindow -> IO (Ptr SDLSurface)
 
 sdlGetWindowSurface :: SDLWindow -> IO (Maybe (Ptr SDLSurface))
 sdlGetWindowSurface (SDLWindow ptr) = do
-  surfPtr <- c_wrapper_SDL_GetWindowSurface ptr
+  surfPtr <- c_sdlGetWindowSurface ptr
   return $ if surfPtr == nullPtr then Nothing else Just surfPtr
 
 -- | Set the window surface VSync.
@@ -380,13 +394,13 @@ sdlUpdateWindowSurface (SDLWindow ptr) =
   cToBool <$> c_sdlUpdateWindowSurface ptr
 
 -- | Update a set of rectangles on the window surface.
-foreign import ccall unsafe "wrapper_SDL_UpdateWindowSurfaceRects"
-  c_wrapper_SDL_UpdateWindowSurfaceRects :: Ptr SDLWindow -> Ptr SDLRect -> CInt -> IO CInt
+foreign import ccall unsafe "SDL_UpdateWindowSurfaceRects"
+  c_sdlUpdateWindowSurfaceRects :: Ptr SDLWindow -> Ptr SDLRect -> CInt -> IO CInt
 
 sdlUpdateWindowSurfaceRects :: SDLWindow -> [SDLRect] -> IO Bool
 sdlUpdateWindowSurfaceRects (SDLWindow ptr) rects =
   withArrayLen rects $ \len rectsPtr ->
-    cToBool <$> c_wrapper_SDL_UpdateWindowSurfaceRects ptr rectsPtr (fromIntegral len)
+    cToBool <$> c_sdlUpdateWindowSurfaceRects ptr rectsPtr (fromIntegral len)
 
 -- | Destroy the window surface.
 foreign import ccall unsafe "SDL_DestroyWindowSurface"
@@ -432,30 +446,30 @@ sdlGetWindowMouseGrab :: SDLWindow -> IO Bool
 sdlGetWindowMouseGrab (SDLWindow ptr) = cToBool <$> c_sdlGetWindowMouseGrab ptr
 
 -- | Get the currently grabbed window.
-foreign import ccall unsafe "wrapper_SDL_GetGrabbedWindow"
-  c_wrapper_SDL_GetGrabbedWindow :: IO (Ptr SDLWindow)
+foreign import ccall unsafe "SDL_GetGrabbedWindow"
+  c_sdlGetGrabbedWindow :: IO (Ptr SDLWindow)
 
 sdlGetGrabbedWindow :: IO (Maybe SDLWindow)
 sdlGetGrabbedWindow = do
-  ptr <- c_wrapper_SDL_GetGrabbedWindow
+  ptr <- c_sdlGetGrabbedWindow
   return $ if ptr == nullPtr then Nothing else Just (SDLWindow ptr)
 
 -- | Set window mouse rect.
-foreign import ccall unsafe "wrapper_SDL_SetWindowMouseRect"
-  c_wrapper_SDL_SetWindowMouseRect :: Ptr SDLWindow -> Ptr SDLRect -> IO CInt
+foreign import ccall unsafe "SDL_SetWindowMouseRect"
+  c_sdlSetWindowMouseRect :: Ptr SDLWindow -> Ptr SDLRect -> IO CInt
 
 sdlSetWindowMouseRect :: SDLWindow -> Maybe SDLRect -> IO Bool
 sdlSetWindowMouseRect (SDLWindow ptr) mRect =
   maybeWith with mRect $ \rectPtr ->
-    cToBool <$> c_wrapper_SDL_SetWindowMouseRect ptr rectPtr
+    cToBool <$> c_sdlSetWindowMouseRect ptr rectPtr
 
 -- | Get window mouse rect.
-foreign import ccall unsafe "wrapper_SDL_GetWindowMouseRect"
-  c_wrapper_SDL_GetWindowMouseRect :: Ptr SDLWindow -> IO (Ptr SDLRect)
+foreign import ccall unsafe "SDL_GetWindowMouseRect"
+  c_sdlGetWindowMouseRect :: Ptr SDLWindow -> IO (Ptr SDLRect)
 
 sdlGetWindowMouseRect :: SDLWindow -> IO (Maybe SDLRect)
 sdlGetWindowMouseRect (SDLWindow ptr) = do
-  rectPtr <- c_wrapper_SDL_GetWindowMouseRect ptr
+  rectPtr <- c_sdlGetWindowMouseRect ptr
   if rectPtr == nullPtr then return Nothing else Just <$> peek rectPtr
 
 -- | Set window opacity.
@@ -466,17 +480,13 @@ sdlSetWindowOpacity :: SDLWindow -> Float -> IO Bool
 sdlSetWindowOpacity (SDLWindow ptr) opacity =
   cToBool <$> c_sdlSetWindowOpacity ptr (realToFrac opacity)
 
--- | Get window opacity.
+-- | Get window opacity. SDL 3.4 returns the opacity where 3.2 wrote it through a pointer;
+-- an invalid window reads as 1.0.
 foreign import ccall unsafe "SDL_GetWindowOpacity"
-  c_sdlGetWindowOpacity :: Ptr SDLWindow -> Ptr CFloat -> IO CInt
+  c_sdlGetWindowOpacity :: Ptr SDLWindow -> IO CFloat
 
-sdlGetWindowOpacity :: SDLWindow -> IO (Maybe Float)
-sdlGetWindowOpacity (SDLWindow ptr) =
-  alloca $ \opacityPtr -> do
-    ok <- c_sdlGetWindowOpacity ptr opacityPtr
-    if cToBool ok
-      then Just . realToFrac <$> peek opacityPtr
-      else return Nothing
+sdlGetWindowOpacity :: SDLWindow -> IO Float
+sdlGetWindowOpacity (SDLWindow ptr) = realToFrac <$> c_sdlGetWindowOpacity ptr
 
 -- | Set window parent.
 foreign import ccall unsafe "SDL_SetWindowParent"
@@ -511,12 +521,12 @@ sdlShowWindowSystemMenu (SDLWindow ptr) x y =
   cToBool <$> c_sdlShowWindowSystemMenu ptr (fromIntegral x) (fromIntegral y)
 
 -- | Set window hit test callback.
-foreign import ccall unsafe "wrapper_SDL_SetWindowHitTest"
-  c_wrapper_SDL_SetWindowHitTest :: Ptr SDLWindow -> FunPtr () -> Ptr () -> IO CInt
+foreign import ccall unsafe "SDL_SetWindowHitTest"
+  c_sdlSetWindowHitTest :: Ptr SDLWindow -> FunPtr () -> Ptr () -> IO CInt
 
 sdlSetWindowHitTest :: SDLWindow -> FunPtr () -> Ptr () -> IO Bool
 sdlSetWindowHitTest (SDLWindow ptr) cb cbData =
-  cToBool <$> c_wrapper_SDL_SetWindowHitTest ptr cb cbData
+  cToBool <$> c_sdlSetWindowHitTest ptr cb cbData
 
 
 -- | Set window shape.
@@ -543,17 +553,13 @@ sdlSetWindowProgressState :: SDLWindow -> CInt -> IO Bool
 sdlSetWindowProgressState (SDLWindow ptr) state =
   cToBool <$> c_sdlSetWindowProgressState ptr state
 
--- | Get window progress state.
+-- | Get window progress state. SDL 3.4 returns the state where 3.2 wrote it through a
+-- pointer.
 foreign import ccall unsafe "SDL_GetWindowProgressState"
-  c_sdlGetWindowProgressState :: Ptr SDLWindow -> Ptr CInt -> IO CInt
+  c_sdlGetWindowProgressState :: Ptr SDLWindow -> IO CInt
 
-sdlGetWindowProgressState :: SDLWindow -> IO (Maybe CInt)
-sdlGetWindowProgressState (SDLWindow ptr) =
-  alloca $ \statePtr -> do
-    ok <- c_sdlGetWindowProgressState ptr statePtr
-    if cToBool ok
-      then Just <$> peek statePtr
-      else return Nothing
+sdlGetWindowProgressState :: SDLWindow -> IO CInt
+sdlGetWindowProgressState (SDLWindow ptr) = c_sdlGetWindowProgressState ptr
 
 -- | Set window progress value.
 foreign import ccall unsafe "SDL_SetWindowProgressValue"
@@ -563,17 +569,12 @@ sdlSetWindowProgressValue :: SDLWindow -> Float -> IO Bool
 sdlSetWindowProgressValue (SDLWindow ptr) value =
   cToBool <$> c_sdlSetWindowProgressValue ptr (realToFrac value)
 
--- | Get window progress value.
+-- | Get window progress value. SDL 3.4 returns the value where 3.2 wrote it through a pointer.
 foreign import ccall unsafe "SDL_GetWindowProgressValue"
-  c_sdlGetWindowProgressValue :: Ptr SDLWindow -> Ptr CFloat -> IO CInt
+  c_sdlGetWindowProgressValue :: Ptr SDLWindow -> IO CFloat
 
-sdlGetWindowProgressValue :: SDLWindow -> IO (Maybe Float)
-sdlGetWindowProgressValue (SDLWindow ptr) =
-  alloca $ \valPtr -> do
-    ok <- c_sdlGetWindowProgressValue ptr valPtr
-    if cToBool ok
-      then Just . realToFrac <$> peek valPtr
-      else return Nothing
+sdlGetWindowProgressValue :: SDLWindow -> IO Float
+sdlGetWindowProgressValue (SDLWindow ptr) = realToFrac <$> c_sdlGetWindowProgressValue ptr
 
 --------------------------------------------------------------------------------
 -- SDL3.2+ screensaver and GL/EGL/SwapInterval API (see SDL_video.txt)
@@ -642,12 +643,12 @@ sdlGLGetAttribute attr =
       else return Nothing
 
 -- | GL get current window.
-foreign import ccall unsafe "wrapper_SDL_GL_GetCurrentWindow"
-  c_wrapper_SDL_GL_GetCurrentWindow :: IO (Ptr SDLWindow)
+foreign import ccall unsafe "SDL_GL_GetCurrentWindow"
+  c_sdlGLGetCurrentWindow :: IO (Ptr SDLWindow)
 
 sdlGLGetCurrentWindow :: IO (Maybe SDLWindow)
 sdlGLGetCurrentWindow = do
-  ptr <- c_wrapper_SDL_GL_GetCurrentWindow
+  ptr <- c_sdlGLGetCurrentWindow
   return $ if ptr == nullPtr then Nothing else Just (SDLWindow ptr)
 
 -- | GL get current context.
@@ -771,14 +772,11 @@ sdlGetDisplayBounds did = alloca $ \rectPtr -> do
 
 -- | Create a window with the specified title, size, and flags.
 foreign import ccall "SDL_CreateWindow"
-  sdlCreateWindow_c :: CString -> CInt -> CInt -> CUInt -> IO (Ptr SDLWindow)
+  sdlCreateWindow_c :: CString -> CInt -> CInt -> SDLWindowFlags -> IO (Ptr SDLWindow)
 
 sdlCreateWindow :: String -> Int -> Int -> [SDLWindowFlags] -> IO (Maybe SDLWindow)
 sdlCreateWindow title w h flags = withCString title $ \cTitle -> do
-  let extractFlag (SDLWindowFlags flagVal) = flagVal
-  -- Fold using bitwise OR (|.) on the extracted CUInts
-  -- Start folding with zeroBits from Data.Bits for the correct CUInt zero
-  let combinedFlags = foldr (.|.) zeroBits (map extractFlag flags)
+  let combinedFlags = foldr (.|.) zeroBits flags
   ptr <- sdlCreateWindow_c cTitle (fromIntegral w) (fromIntegral h) combinedFlags
   return $ if ptr == nullPtr then Nothing else Just (SDLWindow ptr)
 
@@ -1117,12 +1115,11 @@ sdlGetWindowPixelFormat (SDLWindow ptr) = cUIntToPixelFormat <$> c_sdlGetWindowP
 
 -- | Create a popup window.
 foreign import ccall unsafe "SDL_CreatePopupWindow"
-  c_sdlCreatePopupWindow :: Ptr SDLWindow -> CInt -> CInt -> CInt -> CInt -> CUInt -> IO (Ptr SDLWindow)
+  c_sdlCreatePopupWindow :: Ptr SDLWindow -> CInt -> CInt -> CInt -> CInt -> SDLWindowFlags -> IO (Ptr SDLWindow)
 
 sdlCreatePopupWindow :: SDLWindow -> Int -> Int -> Int -> Int -> [SDLWindowFlags] -> IO (Maybe SDLWindow)
 sdlCreatePopupWindow (SDLWindow parent) ox oy w h flags = do
-  let extractFlag (SDLWindowFlags flagVal) = flagVal
-      combinedFlags = foldr (.|.) zeroBits (map extractFlag flags)
+  let combinedFlags = foldr (.|.) zeroBits flags
   ptr <- c_sdlCreatePopupWindow parent (fromIntegral ox) (fromIntegral oy) (fromIntegral w) (fromIntegral h) combinedFlags
   return $ if ptr == nullPtr then Nothing else Just (SDLWindow ptr)
 
@@ -1169,10 +1166,10 @@ sdlGetWindowProperties (SDLWindow ptr) = c_sdlGetWindowProperties ptr
 
 -- | Get window flags (extended).
 foreign import ccall unsafe "SDL_GetWindowFlags"
-  c_sdlGetWindowFlagsEx :: Ptr SDLWindow -> IO CUInt
+  c_sdlGetWindowFlagsEx :: Ptr SDLWindow -> IO SDLWindowFlags
 
 sdlGetWindowFlagsEx :: SDLWindow -> IO SDLWindowFlags
-sdlGetWindowFlagsEx (SDLWindow ptr) = SDLWindowFlags <$> c_sdlGetWindowFlagsEx ptr
+sdlGetWindowFlagsEx (SDLWindow ptr) = c_sdlGetWindowFlagsEx ptr
 
 -- | Set window title (extended).
 foreign import ccall unsafe "SDL_SetWindowTitle"

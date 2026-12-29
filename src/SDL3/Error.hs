@@ -15,7 +15,6 @@
 module SDL3.Error
   ( -- * Error Handling Functions
     sdlSetError,
-    sdlSetErrorV,
     sdlOutOfMemory,
     sdlGetError,
     sdlClearError,
@@ -37,13 +36,6 @@ import Foreign.C.Types (CBool (..))
 --
 -- @since 3.2.0
 foreign import ccall "SDL_SetError" sdlSetError :: CString -> IO CBool
-
--- | Set the SDL error message for the current thread.
---
--- Calling this function will replace any previous error message that was set.
---
--- @since 3.2.0
-foreign import ccall "SDL_SetErrorV" sdlSetErrorV :: CString -> IO CBool
 
 -- | Set an error indicating that memory allocation failed.
 --

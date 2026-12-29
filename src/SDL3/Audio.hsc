@@ -83,7 +83,6 @@ module SDL3.Audio
   , sdlSetAudioStreamOutputChannelMap
   , sdlPutAudioStreamData
   , sdlPutAudioStreamDataNoCopy
-  , sdlSetAudioIterationCallbacks
   , sdlSetAudioStreamGetCallback
   , sdlSetAudioStreamPutCallback
   , sdlGetAudioStreamData
@@ -272,9 +271,6 @@ foreign import ccall safe "SDL_PutAudioStreamDataNoCopy"
 foreign import ccall unsafe "SDL_PutAudioStreamPlanarData"
   c_sdlPutAudioStreamPlanarData :: Ptr SDLAudioStream -> Ptr (Ptr ()) -> CInt -> CInt -> IO CBool
 
-foreign import ccall unsafe "SDL_SetAudioIterationCallbacks"
-  c_sdlSetAudioIterationCallbacks :: SDLAudioDeviceID -> FunPtr (IO ()) -> FunPtr (IO ()) -> Ptr () -> IO ()
-
 -- | Get the number of built-in audio drivers.
 --
 -- Returns the number of drivers compiled into SDL. Never negative; returns 0 if no drivers
@@ -447,16 +443,13 @@ sdlSetAudioDeviceGain devid gain = fromCBool <$> c_sdlSetAudioDeviceGain devid (
 
 -- | Close a previously-opened audio device.
 --
--- Callbacks installed on the device with 'sdlSetAudioPostmixCallback' or
--- 'sdlSetAudioIterationCallbacks' are released.
+-- A callback installed on the device with 'sdlSetAudioPostmixCallback' is released.
 sdlCloseAudioDevice :: SDLAudioDeviceID -> IO ()
 sdlCloseAudioDevice devid = do
   postmix <- forgetCell postmixRegistry devid
-  iteration <- forgetCell iterationRegistry devid
   c_sdlCloseAudioDevice devid
   -- The device thread may still be finishing an iteration: free after the next GC.
   mapM_ retireCallback postmix
-  releaseIteration iteration
 
 -- | Bind multiple audio streams to an audio device.
 --
@@ -630,10 +623,6 @@ type NoCopyCallback = Ptr () -> IO ()
 foreign import ccall "wrapper"
   wrapNoCopyCallback :: NoCopyCallback -> IO (FunPtr NoCopyCallback)
 
-type IterationCallback = IO ()
-foreign import ccall "wrapper"
-  wrapIterationCallback :: IterationCallback -> IO (FunPtr IterationCallback)
-
 -- | Add audio data to the stream without copying. The buffer must remain valid until the
 -- callback is called, which happens once, when SDL has consumed the buffer. The callback is
 -- released by the library. If it throws, the exception is logged.
@@ -668,42 +657,6 @@ sdlPutAudioStreamPlanarData
   -> IO Bool
 sdlPutAudioStreamPlanarData (SDLAudioStream stream) channelBuffers numChannels numSamples =
   fromCBool <$> c_sdlPutAudioStreamPlanarData stream channelBuffers (fromIntegral numChannels) (fromIntegral numSamples)
-
--- | Set iteration callbacks for an audio device.
---
--- Installing new callbacks releases the previous pair. If a callback throws, the exception
--- is logged.
-sdlSetAudioIterationCallbacks
-  :: SDLAudioDeviceID
-  -> IO () -- ^ Start callback
-  -> IO () -- ^ End callback
-  -> Ptr () -- ^ Userdata
-  -> IO ()
-sdlSetAudioIterationCallbacks devid startCb endCb userdata = do
-  (start, ()) <- withNewCallback Nothing userdata
-    (\slot -> wrapIterationCallback (guarded0 slot "audio iteration start" startCb))
-    (\_ _ -> pure ())
-  (end, ()) <- withNewCallback Nothing userdata
-    (\slot -> wrapIterationCallback (guarded0 slot "audio iteration end" endCb))
-    (\_ _ -> pure ())
-  c_sdlSetAudioIterationCallbacks devid (cbPtr start) (cbPtr end) userdata
-  cell <- registryCell iterationRegistry devid
-  old <- swapCallbackCell cell (Just (IterationCallbacks (Just start) (Just end)))
-  releaseIteration old
-
-data IterationCallbacks = IterationCallbacks (Maybe (SDLCallback (IO ()))) (Maybe (SDLCallback (IO ())))
-
-releaseIteration :: Maybe IterationCallbacks -> IO ()
-releaseIteration Nothing = pure ()
-releaseIteration (Just (IterationCallbacks start end)) = mapM_ retireCallback start >> mapM_ retireCallback end
-
-{-# NOINLINE iterationRegistry #-}
-iterationRegistry :: CellRegistry SDLAudioDeviceID IterationCallbacks
-iterationRegistry = unsafePerformIO newCellRegistry
-
--- | Run a callback without arguments, logging an exception instead of letting it escape.
-guarded0 :: IORef Slot -> String -> IO () -> IO ()
-guarded0 slot what body = runCallback slot what (pure ()) body
 
 --
 -- Data must match the current input format. Returns 'False' on failure.

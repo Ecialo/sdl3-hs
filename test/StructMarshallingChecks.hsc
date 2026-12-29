@@ -13,6 +13,7 @@ module StructMarshallingChecks
 #include <SDL3/SDL.h>
 
 import Control.Exception (SomeException, try)
+import Data.Bits ((.&.))
 import Control.Monad (forM_)
 import Data.List (intercalate, sort)
 import Data.Word (Word16, Word32, Word8)
@@ -71,6 +72,7 @@ checks =
   , Check "atomics: 4 bytes wide, and a write stays inside" atomicLayout
   , Check "atomics: SDL's functions work on a with-allocated value" atomicOperations
   , Check "TLS: two IDs hold two independent values" tlsIndependent
+  , Check "window: flags, opacity and progress read back from a hidden window" windowQueries
   ]
 
 ------------------------------------------------------------------------
@@ -664,3 +666,46 @@ tlsIndependent = do
      ++ [ "SDL_SetTLS refused the second ID" | not setSecond ]
      ++ [ "the IDs do not keep their own values: " ++ show [getFirst, getSecond]
         | getFirst /= castPtr x || getSecond /= castPtr y ])
+
+------------------------------------------------------------------------
+-- SDL 3.4 window queries
+
+-- | SDL 3.4 changed three window queries from writing through a pointer to returning the
+-- value, and widened the flags to 64 bits. The window functions bound to the C helpers that
+-- were never written are called here too: before they were linked straight to SDL, nothing
+-- that used them could be built.
+windowQueries :: IO Outcome
+windowQueries = judge' <$> withDummyVideo (do
+  created <- sdlCreateWindow "sdl3-hs" 8 8 [SDL_WINDOW_HIDDEN, SDL_WINDOW_RESIZABLE]
+  case created of
+    Nothing -> (: []) . ("SDL_CreateWindow failed: " ++) <$> sdlGetError
+    Just window -> do
+      flags <- sdlGetWindowFlagsEx window
+      opacity <- sdlGetWindowOpacity window
+      opacitySet <- sdlSetWindowOpacity window 0.5
+      opacityAfter <- sdlGetWindowOpacity window
+      stateBefore <- sdlGetWindowProgressState window
+      valueBefore <- sdlGetWindowProgressValue window
+      _ <- sdlSetWindowProgressState window 3
+      stateAfter <- sdlGetWindowProgressState window
+      _ <- sdlSetWindowProgressValue window 0.25
+      valueAfter <- sdlGetWindowProgressValue window
+      grabbed <- sdlGetGrabbedWindow
+      currentGL <- sdlGLGetCurrentWindow
+      mouseRect <- sdlGetWindowMouseRect window
+      sdlDestroyWindow window
+      return $
+        [ "flags are " ++ show flags ++ ", without HIDDEN and RESIZABLE"
+          | flags .&. SDL_WINDOW_HIDDEN == 0 || flags .&. SDL_WINDOW_RESIZABLE == 0 ]
+        ++ [ "sizeOf SDLWindowFlags is " ++ show (sizeOf (undefined :: SDLWindowFlags)) ++ ", C says " ++ show ((#size SDL_WindowFlags) :: Int)
+           | sizeOf (undefined :: SDLWindowFlags) /= #size SDL_WindowFlags ]
+        ++ [ "opacity is " ++ show opacity | opacity /= 1.0 ]
+        ++ [ "SDL_SetWindowOpacity succeeded but the window reads " ++ show opacityAfter
+           | opacitySet && Prelude.abs (opacityAfter - 0.5) > 1e-6 ]
+        ++ [ "progress state is " ++ show stateBefore | stateBefore /= 0 ]
+        ++ [ "progress value is " ++ show valueBefore | valueBefore < 0 || valueBefore > 1 ]
+        ++ [ "progress state reads " ++ show stateAfter ++ ", set 3" | stateAfter /= 3 ]
+        ++ [ "progress value reads " ++ show valueAfter ++ ", set 0.25" | Prelude.abs (valueAfter - 0.25) > 1e-6 ]
+        ++ [ "a window is grabbed: " ++ show grabbed | grabbed /= Nothing ]
+        ++ [ "a window has a GL context: " ++ show currentGL | currentGL /= Nothing ]
+        ++ [ "a window has a mouse rect: " ++ show mouseRect | mouseRect /= Nothing ])

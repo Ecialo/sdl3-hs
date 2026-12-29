@@ -200,7 +200,7 @@ library
 
   if flag(pkgconfig)
     pkgconfig-depends:
-      sdl3 >=3.3.0
+      sdl3 >=3.4.0
 
   if flag(static-linking) && os(osx)
     -- Static linking not supported on macOS
@@ -1339,7 +1339,7 @@ test-suite struct-marshalling
   default-language: Haskell2010
   if flag(pkgconfig)
     pkgconfig-depends:
-      sdl3 >=3.3.0
+      sdl3 >=3.4.0
 
 -- Compares the type of every foreign import with the SDL headers. Needs clang and the headers,
 -- not the library: it builds without SDL being installed.

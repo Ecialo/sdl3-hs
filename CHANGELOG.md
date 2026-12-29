@@ -25,15 +25,15 @@
   quit, and that thread cannot enter Haskell while the quitting thread holds the
   capability.
 * `sdlFlushRetiredTimers` waits for the callbacks of removed timers to be freed.
-* `sdlSetAudioStreamGetCallback`, `sdlSetAudioStreamPutCallback`,
-  `sdlPutAudioStreamDataNoCopy` and `sdlSetAudioIterationCallbacks` are exported.
+* `sdlSetAudioStreamGetCallback`, `sdlSetAudioStreamPutCallback` and
+  `sdlPutAudioStreamDataNoCopy` are exported.
 * New module `SDL3.Callback` and test suite `callback-lifecycle`.
 * New test suite `ffi-signatures`. It casts every `foreign import ccall` in `src/` to
   its Haskell signature in front of the C compiler, reads the real prototype back from
   clang and compares the two position by position: pointer, integer width, float, bool,
   arity, structs passed by value. It needs clang and the SDL headers, not the library.
-  The 25 mismatches it finds today are listed in `test/ffi-signatures-known.txt` with
-  their reasons; an unlisted one fails the test.
+  The mismatches it finds are listed in `test/ffi-signatures-known.txt` with their
+  reasons; an unlisted one fails the test.
 * The five `withGPU*` helpers zero the struct before writing it. `allocaBytes` hands out
   the memory of an earlier call, and `code_size` went in as 4 bytes of an 8-byte `size_t`,
   so SDL received the shader size with whatever was in the upper half.
@@ -76,6 +76,21 @@
   `new (SDLAtomicInt 0)` or `with`.
 * `sdlGetTLS` and `sdlSetTLS` take a `Ptr SDLTLSID`, the cell that SDL fills in; it has to
   outlive the threads that use it. `SDLTLSID` is `SDLAtomicInt`.
+* Follows the SDL 3.4 prototypes, and requires SDL 3.4 (`sdl3 >=3.4.0`; the README already
+  targeted the 3.4.0 headers). `sdlGetWindowOpacity` and `sdlGetWindowProgressValue` return
+  a `Float` and `sdlGetWindowProgressState` a `CInt`: the three used the 3.2 form of writing
+  through a pointer. They and the matching setters are exported. `SDLWindowFlags` wraps a
+  `Word64`, the width `SDL_CreateWindow` reads; it was a `CUInt`.
+* `sdlGetWindowSurface`, `sdlUpdateWindowSurfaceRects`, `sdlGetGrabbedWindow`,
+  `sdlSetWindowMouseRect`, `sdlGetWindowMouseRect`, `sdlSetWindowHitTest` and
+  `sdlGLGetCurrentWindow` call the SDL functions and are exported. They were bound to C
+  helpers that were never written, and were not exported, so nothing could use them.
+* `sdlSetErrorV` is removed: it takes a `va_list`, which the FFI cannot pass.
+* `sdlSetAudioIterationCallbacks` is removed: `SDL_SetAudioIterationCallbacks` is in neither
+  the SDL 3.4 headers nor the library.
+* `include/helpers.h` declares the barrier wrappers and `hs_stbi_loadf_wrapper`, so the
+  signature test covers them too. Every import matches its prototype now;
+  `test/ffi-signatures-known.txt` is empty.
 
 ## 0.1.0.0 -- YYYY-mm-dd
 

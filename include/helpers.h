@@ -26,3 +26,16 @@ void* wrapper_SDL_GetWindowICCProfile(SDL_Window *window, size_t *size);
 
 // Haskell-friendly wrapper for SDL_LogCritical (variadic)
 void wrapper_SDL_LogCallbackException(const char *msg);
+
+// Wrappers for macros in SDL_Atomic
+void wrapper_SDL_CompilerBarrier(void);
+void wrapper_SDL_MemoryBarrierAcquire(void);
+void wrapper_SDL_MemoryBarrierRelease(void);
+void wrapper_SDL_CPUPauseInstruction(void);
+
+// Wrapper for a macro in SDL_Assert
+void wrapper_SDL_TriggerBreakpoint(void);
+
+// cbits/stb_image_wrapper.c
+float *hs_stbi_loadf_wrapper(const char *fullPath, int *pWidth, int *pHeight, int *pChannelsInFile,
+                             int desiredChannels);
