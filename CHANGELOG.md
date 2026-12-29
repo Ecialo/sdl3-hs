@@ -55,6 +55,20 @@
   `SDLHapticPeriodic`, `SDLHapticCondition`, `SDLHapticRamp`, `SDLHapticCustom`) read and write
   the `direction` field at its own offset. They used it as offset 0, so writing an effect
   replaced its type with the direction's type, and reading one returned garbage.
+* The numbers in `SDLGamepadBindingInput` and `SDLGamepadBindingOutput` are `CInt`, the width
+  of the C fields. They were `Int`, so every one of them was written 8 bytes wide over its
+  neighbour and past the end of the 32-byte struct, and reading one gave two fields glued
+  together. `SDLGamepadBindingInput(..)` and `SDLGamepadBindingOutput(..)` are exported, so
+  a binding can be matched.
+* `SDLSurface` has a `surfaceReserved :: Ptr ()` field, the last field of the C struct, and
+  its `Int` fields are written 4 bytes wide, as C ints.
+* `SDLDisplayMode` has the three fields the instance used to leave unwritten:
+  `sdlDmRefreshRateNumerator`, `sdlDmRefreshRateDenominator :: Int` and `sdlDmInternal ::
+  Ptr ()`.
+* `sdlRectsEqualFloat` compares within `SDL_FLT_EPSILON`. The constant came through as 0, so
+  the rectangles were compared exactly.
+* `sdlDrawGPUIndexedPrimitives` takes the vertex offset as `Int32`: it is added to each index
+  and may be negative.
 
 ## 0.1.0.0 -- YYYY-mm-dd
 

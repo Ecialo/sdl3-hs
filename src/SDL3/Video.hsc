@@ -181,6 +181,9 @@ data SDLDisplayMode = SDLDisplayMode
   , sdlDmHeight        :: Int
   , sdlDmPixelDensity  :: Float
   , sdlDmRefreshRate   :: Float
+  , sdlDmRefreshRateNumerator :: Int    -- ^ The refresh rate as a fraction, or 0 when unspecified
+  , sdlDmRefreshRateDenominator :: Int
+  , sdlDmInternal      :: Ptr ()        -- ^ Reserved for SDL's own use
   } deriving (Show, Eq)
 
 instance Storable SDLDisplayMode where
@@ -195,15 +198,22 @@ instance Storable SDLDisplayMode where
     h <- (# peek SDL_DisplayMode, h ) ptr :: IO CInt
     pd <- (# peek SDL_DisplayMode, pixel_density ) ptr :: IO CFloat
     rr <- (# peek SDL_DisplayMode, refresh_rate ) ptr :: IO CFloat
+    num <- (# peek SDL_DisplayMode, refresh_rate_numerator ) ptr :: IO CInt
+    den <- (# peek SDL_DisplayMode, refresh_rate_denominator ) ptr :: IO CInt
+    internal <- (# peek SDL_DisplayMode, internal ) ptr
     return $ SDLDisplayMode did fmt (fromIntegral w) (fromIntegral h) (realToFrac pd) (realToFrac rr)
+                         (fromIntegral num) (fromIntegral den) internal
 
-  poke ptr (SDLDisplayMode did fmt w h pd rr) = do
+  poke ptr (SDLDisplayMode did fmt w h pd rr num den internal) = do
     (# poke SDL_DisplayMode, displayID ) ptr did
     (# poke SDL_DisplayMode, format ) ptr ((pixelFormatToCUInt fmt) :: CUInt)
     (# poke SDL_DisplayMode, w ) ptr (fromIntegral w :: CInt)
     (# poke SDL_DisplayMode, h ) ptr (fromIntegral h :: CInt)
     (# poke SDL_DisplayMode, pixel_density ) ptr (realToFrac pd :: CFloat)
     (# poke SDL_DisplayMode, refresh_rate ) ptr (realToFrac rr :: CFloat)
+    (# poke SDL_DisplayMode, refresh_rate_numerator ) ptr (fromIntegral num :: CInt)
+    (# poke SDL_DisplayMode, refresh_rate_denominator ) ptr (fromIntegral den :: CInt)
+    (# poke SDL_DisplayMode, internal ) ptr internal
 
 -- | Window flags (bitfield).
 newtype SDLWindowFlags = SDLWindowFlags CUInt

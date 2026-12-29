@@ -29,6 +29,7 @@ import Data.Foldable (for_)
 import Data.IORef
 import Data.Maybe (isJust, isNothing)
 import Data.Word (Word16, Word32, Word64)
+import Data.Int (Int32)
 import Foreign.C.Types (CFloat, CSize)
 import Foreign.Marshal.Array (pokeArray)
 import Foreign.Ptr (castPtr, plusPtr)
@@ -405,6 +406,7 @@ renderFrameGPU Context {..} AppResources {..} AppState {..} useNonBlockingAcquir
 
   -- Calculate offsets (0 or 3 vertices/indices)
   let vertexOffsetW32 :: Word32 = if useVertexOffset then 3 else 0
+  let vertexOffsetI32 :: Int32 = if useVertexOffset then 3 else 0
   let indexOffsetW32 :: Word32 = if useIndexOffset then 3 else 0
 
   -- 1. Acquire Command Buffer
@@ -463,7 +465,7 @@ renderFrameGPU Context {..} AppResources {..} AppState {..} useNonBlockingAcquir
                     -- Draw Indexed Primitives
                     -- Args: indexCount, instanceCount, firstIndex, vertexOffset, firstInstance
                     -- Draw 16 triangles (3 indices)
-                    sdlDrawGPUIndexedPrimitives renderPass 3 16 indexOffsetW32 vertexOffsetW32 0
+                    sdlDrawGPUIndexedPrimitives renderPass 3 16 indexOffsetW32 vertexOffsetI32 0
                   else do
                     -- Draw Non-Indexed Primitives
                     -- Args: vertexCount, instanceCount, firstVertex, firstInstance

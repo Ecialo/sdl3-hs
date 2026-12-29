@@ -2638,11 +2638,12 @@ sdlBindGPUFragmentStorageBuffers (SDLGPURenderPass rp) firstSlot buffers =
 
 -- Drawing
 
--- | Draws data using bound graphics state with an index buffer and instancing enabled.
+-- | Draws data using bound graphics state with an index buffer and instancing enabled. The
+-- vertex offset is a signed value: it is added to each index before vertices are fetched.
 foreign import ccall unsafe "SDL_DrawGPUIndexedPrimitives"
   c_sdlDrawGPUIndexedPrimitives :: Ptr SDLGPURenderPass -> CUInt -> CUInt -> CUInt -> CInt -> CUInt -> IO ()
 
-sdlDrawGPUIndexedPrimitives :: SDLGPURenderPass -> Word32 -> Word32 -> Word32 -> Word32 -> Word32 -> IO ()
+sdlDrawGPUIndexedPrimitives :: SDLGPURenderPass -> Word32 -> Word32 -> Word32 -> Int32 -> Word32 -> IO ()
 sdlDrawGPUIndexedPrimitives (SDLGPURenderPass rp) numIndices numInstances firstIndex vertexOffset firstInstance =
   c_sdlDrawGPUIndexedPrimitives rp
     (fromIntegral numIndices)

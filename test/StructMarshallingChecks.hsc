@@ -17,12 +17,12 @@ import Control.Monad (forM_)
 import Data.List (intercalate, sort)
 import Data.Word (Word16, Word8)
 import Foreign (Ptr, allocaBytes, fillBytes, nullFunPtr, with, withForeignPtr)
-import Foreign.C.Types (CInt, CSize, CUInt)
+import Foreign.C.Types (CFloat, CInt, CSize, CUInt)
 import Foreign.ForeignPtr (mallocForeignPtrBytes)
 import Foreign.Marshal.Alloc (alloca)
 import Foreign.Marshal.Array (peekArray, withArrayLen)
 import Foreign.Ptr (castPtr, nullPtr, plusPtr)
-import Foreign.Storable (Storable (peek, poke), peekByteOff)
+import Foreign.Storable (Storable (..), peekByteOff)
 import System.Directory (getTemporaryDirectory, removeFile)
 import System.FilePath ((</>))
 import System.IO (IOMode (WriteMode), hPutBuf, withBinaryFile)
@@ -61,6 +61,11 @@ checks =
   , Check "haptic: a custom effect keeps its type and direction" $
       hapticEffectCheck customType customDirection (HapticCustom customEffect) customEffect
         #{offset SDL_HapticCustom, type} #{offset SDL_HapticCustom, direction}
+  , Check "gamepad bindings: a binding is 32 bytes and stays inside them" bindingLayout
+  , Check "gamepad bindings: the virtual gamepad's axes span -32768 to 32767" gamepadBindings
+  , Check "surface: a created surface reads back whole" surfaceFields
+  , Check "display mode: nine fields round-trip, and a real mode reads back" displayModeFields
+  , Check "rects: equal within FLT_EPSILON, the value C defines" rectsEpsilon
   ]
 
 ------------------------------------------------------------------------
@@ -445,3 +450,140 @@ hapticEffectCheck typ dir union eff typeOffset directionOffset = do
        Right u | u /= union -> ["the union reads back as " ++ show u]
        Left (e :: SomeException) -> ["the union does not read back: " ++ show e]
        _ -> [])
+
+------------------------------------------------------------------------
+-- Field widths
+
+-- | The size of the struct C declares, against what the Storable instance says.
+sizeProblems :: Int -> Int -> Int -> Int -> [String]
+sizeProblems cSize cAlignment hsSize hsAlignment =
+  [ "sizeOf is " ++ show hsSize ++ ", C says " ++ show cSize | hsSize /= cSize ]
+  ++ [ "alignment is " ++ show hsAlignment ++ ", C says " ++ show cAlignment | hsAlignment /= cAlignment ]
+
+-- | SDL_GamepadBinding holds its numbers in C ints. The fields used to be Ints, written 8 bytes
+-- wide: each one ran into the next, the last ran past the struct, and the type fields were
+-- overwritten. The 0xCA bytes around the struct catch a write that does not stay inside.
+bindingLayout :: IO Outcome
+bindingLayout = do
+  let binding = SDLGamepadBinding SDL_GAMEPAD_BINDTYPE_AXIS (BindingInputAxis 1 (-32768) 32767)
+                  SDL_GAMEPAD_BINDTYPE_AXIS (BindingOutputAxis (SDLGamepadAxis 2) (-1) 1)
+      structSize = #{size SDL_GamepadBinding}
+  (problems, canaries) <- allocaBytes (structSize + 16) $ \p -> do
+    fillBytes p 0xCA (structSize + 16)
+    let q = p `plusPtr` 8 :: Ptr SDLGamepadBinding
+    poke q binding
+    back <- peek q
+    inputType <- #{peek SDL_GamepadBinding, input_type} q :: IO CInt
+    axis <- #{peek SDL_GamepadBinding, input.axis.axis} q :: IO CInt
+    axisMin <- #{peek SDL_GamepadBinding, input.axis.axis_min} q :: IO CInt
+    axisMax <- #{peek SDL_GamepadBinding, input.axis.axis_max} q :: IO CInt
+    outputType <- #{peek SDL_GamepadBinding, output_type} q :: IO CInt
+    outputAxis <- #{peek SDL_GamepadBinding, output.axis.axis} q :: IO CInt
+    outputMin <- #{peek SDL_GamepadBinding, output.axis.axis_min} q :: IO CInt
+    outputMax <- #{peek SDL_GamepadBinding, output.axis.axis_max} q :: IO CInt
+    before <- peekArray 8 (castPtr p) :: IO [Word8]
+    after <- peekArray 8 (castPtr (q `plusPtr` structSize)) :: IO [Word8]
+    let fields = [inputType, axis, axisMin, axisMax, outputType, outputAxis, outputMin, outputMax]
+    return ( sizeProblems structSize #{alignment SDL_GamepadBinding}
+               (sizeOf (undefined :: SDLGamepadBinding)) (alignment (undefined :: SDLGamepadBinding))
+           ++ [ "the C fields read " ++ show fields ++ ", wrote [2,1,-32768,32767,2,2,-1,1]"
+              | fields /= [2, 1, -32768, 32767, 2, 2, -1, 1] ]
+           ++ [ "reads back as " ++ show back | back /= binding ]
+           , before ++ after )
+  return $ judge'
+    (problems ++ [ "a write left the struct: the bytes around it are " ++ show canaries | canaries /= replicate 16 0xCA ])
+
+-- | The bindings SDL builds for a gamepad: every axis binding is one axis with the full range.
+gamepadBindings :: IO Outcome
+gamepadBindings = withVirtualGamepad $ \joystickID -> do
+  opened <- sdlOpenGamepad joystickID
+  case opened of
+    Nothing -> Fail . ("SDL_OpenGamepad failed: " ++) <$> sdlGetError
+    Just gamepad -> do
+      bindings <- sdlGetGamepadBindings gamepad
+      sdlCloseGamepad gamepad
+      let axes = [b | b@(SDLGamepadBinding _ BindingInputAxis {} _ _) <- bindings]
+          buttons = [b | b@(SDLGamepadBinding _ (BindingInputButton _) _ _) <- bindings]
+          axisOk (SDLGamepadBinding _ (BindingInputAxis axis lo hi) _ _) = lo == -32768 && hi == 32767 && 0 <= axis && axis < 6
+          axisOk _ = False
+          buttonOk (SDLGamepadBinding _ (BindingInputButton btn) _ _) = 0 <= btn && btn < 17
+          buttonOk _ = False
+      return $ judge'
+        ([ "SDL reports no bindings" | null bindings ]
+         ++ [ "no axis bindings among " ++ show (length bindings) | null axes ]
+         ++ [ "axis binding out of range: " ++ show b | b <- axes, not (axisOk b) ]
+         ++ [ "button binding out of range: " ++ show b | b <- buttons, not (buttonOk b) ])
+
+-- | SDL_Surface: the Int fields are C ints and the struct ends with a reserved pointer. A
+-- surface made by SDL is read back through the instance, and a value written by the instance
+-- reads back as itself.
+surfaceFields :: IO Outcome
+surfaceFields = do
+  created <- sdlCreateSurface 16 9 SDL_PIXELFORMAT_RGBA8888
+  case created of
+    Nothing -> Fail . ("SDL_CreateSurface failed: " ++) <$> sdlGetError
+    Just surface -> do
+      back <- peek surface
+      sdlDestroySurface surface
+      let value = SDLSurface (SDLSurfaceFlags 0) SDL_PIXELFORMAT_RGBA8888 16 9 64 nullPtr 1 nullPtr
+      roundtrip <- with value peek
+      return $ judge'
+        ( sizeProblems #{size SDL_Surface} #{alignment SDL_Surface}
+            (sizeOf (undefined :: SDLSurface)) (alignment (undefined :: SDLSurface))
+        ++ [ "reads back as " ++ show back
+           | surfaceW back /= 16 || surfaceH back /= 9 || surfacePitch back /= 64
+             || surfaceFormat back /= SDL_PIXELFORMAT_RGBA8888 || surfacePixels back == nullPtr
+             || surfaceRefcount back /= 1 ]
+        ++ [ "a written value reads back as " ++ show roundtrip | roundtrip /= value ] )
+
+-- | The video subsystem on the dummy driver, for the duration of an action.
+withDummyVideo :: IO [String] -> IO [String]
+withDummyVideo action = do
+  _ <- sdlSetHint sdlHintVideoDriver "dummy"
+  video <- sdlInitSubSystem [SDL_INIT_VIDEO]
+  if not video
+    then (: []) . ("SDL_InitSubSystem(SDL_INIT_VIDEO) failed: " ++) <$> sdlGetError
+    else do
+      problems <- action
+      sdlQuitSubSystem [SDL_INIT_VIDEO]
+      return problems
+
+-- | SDL_DisplayMode gained a precise refresh rate and an internal pointer; the instance used to
+-- write six of its nine fields. A value with all nine written reads back as itself, and so does
+-- the mode of a real display.
+displayModeFields :: IO Outcome
+displayModeFields = do
+  let internal = nullPtr `plusPtr` 8
+      mode = SDLDisplayMode 7 SDL_PIXELFORMAT_RGBA8888 1920 1080 2.0 59.94 60000 1001 internal
+  roundtrip <- with mode peek
+  realProblems <- withDummyVideo $ do
+    displays <- sdlGetDisplays
+    case displays of
+      [] -> return ["the dummy driver reports no display"]
+      (display : _) -> do
+        desktop <- sdlGetDesktopDisplayMode display
+        case desktop of
+          Nothing -> return ["SDL_GetDesktopDisplayMode returned Nothing"]
+          Just m -> do
+            r <- with m peek
+            return ( [ "the desktop mode reads back as " ++ show m | sdlDmWidth m <= 0 || sdlDmHeight m <= 0 ]
+                     ++ [ "the desktop mode does not round-trip: " ++ show (m, r) | r /= m ] )
+  return $ judge'
+    ( sizeProblems #{size SDL_DisplayMode} #{alignment SDL_DisplayMode}
+        (sizeOf (undefined :: SDLDisplayMode)) (alignment (undefined :: SDLDisplayMode))
+    ++ [ "reads back as " ++ show roundtrip | roundtrip /= mode ]
+    ++ realProblems )
+
+-- | SDL_FLT_EPSILON went through #const, which keeps the integer part: the epsilon was 0, and
+-- sdlRectsEqualFloat compared exactly. Scaled by 2^32 it is a whole number, which #const can
+-- carry: 512, since FLT_EPSILON is 2^-23.
+rectsEpsilon :: IO Outcome
+rectsEpsilon = do
+  let a = SDLFRect 0 0 1 1
+      scaled = #{const (SDL_FLT_EPSILON * 4294967296.0)} :: Int
+      epsilon = fromIntegral scaled / 4294967296.0 :: CFloat
+  return $ judge'
+    ([ "sdlFltEpsilon is " ++ show sdlFltEpsilon ++ ", the header says " ++ show epsilon
+      | scaled /= 512 || sdlFltEpsilon /= epsilon ]
+     ++ [ "a shift of FLT_EPSILON / 2 counts as different" | not (sdlRectsEqualFloat a (SDLFRect (epsilon / 2) 0 1 1)) ]
+     ++ [ "a shift of 2 FLT_EPSILON counts as equal" | sdlRectsEqualFloat a (SDLFRect (epsilon * 2) 0 1 1) ])

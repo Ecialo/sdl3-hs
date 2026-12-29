@@ -48,6 +48,7 @@ import Foreign.Ptr (Ptr, nullPtr)
 import Foreign.Storable (Storable(..))
 import Foreign.Marshal.Array (withArray)
 import Foreign.Marshal.Utils (with)
+import SDL3.Stdinc (sdlFltEpsilon)
 
 -- | A structure that defines a point using integers (SDL_Point).
 data SDLPoint = SDLPoint
@@ -244,7 +245,7 @@ sdlRectsEqualEpsilon a b epsilon =
 
 -- | Determine whether two floating-point rectangles are equal within SDL_FLT_EPSILON (SDL_RectsEqualFloat).
 sdlRectsEqualFloat :: SDLFRect -> SDLFRect -> Bool
-sdlRectsEqualFloat a b = sdlRectsEqualEpsilon a b (#const SDL_FLT_EPSILON)
+sdlRectsEqualFloat a b = sdlRectsEqualEpsilon a b sdlFltEpsilon
 
 -- | Determine whether two floating-point rectangles intersect (SDL_HasRectIntersectionFloat).
 foreign import ccall "SDL_HasRectIntersectionFloat"

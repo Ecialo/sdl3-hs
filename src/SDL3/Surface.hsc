@@ -216,6 +216,7 @@ data SDLSurface = SDLSurface -- Use the original name
   , surfacePitch   :: Int             -- ^ Bytes between rows, read-only
   , surfacePixels  :: Ptr ()           -- ^ Pointer to pixel data
   , surfaceRefcount :: Int            -- ^ Reference count (internal use)
+  , surfaceReserved :: Ptr ()          -- ^ Reserved for SDL's own use
   } deriving (Show, Eq)
 
 instance Storable SDLSurface where -- Use the original name
@@ -228,22 +229,24 @@ instance Storable SDLSurface where -- Use the original name
     h        <- #{peek SDL_Surface, h} ptr :: IO CInt
     pitch    <- #{peek SDL_Surface, pitch} ptr :: IO CInt
     pixels   <- #{peek SDL_Surface, pixels} ptr
-    refcount <- #{peek SDL_Surface, refcount} ptr
+    refcount <- #{peek SDL_Surface, refcount} ptr :: IO CInt
+    reserved <- #{peek SDL_Surface, reserved} ptr
     -- Convert from raw C types to Haskell types
     let flags = SDLSurfaceFlags flagsWord
     -- Assuming SDLPixelFormat has an Enum instance mapping from Word32
-    return $ SDLSurface flags (cUIntToPixelFormat (fromIntegral formatWord)) (fromIntegral w) (fromIntegral h) (fromIntegral pitch) pixels refcount
-  poke ptr (SDLSurface flags format w h pitch pixels refcount) = do
-    -- Convert from Haskell types back to C types
+    return $ SDLSurface flags (cUIntToPixelFormat (fromIntegral formatWord)) (fromIntegral w) (fromIntegral h) (fromIntegral pitch) pixels (fromIntegral refcount) reserved
+  poke ptr (SDLSurface flags format w h pitch pixels refcount reserved) = do
+    -- Convert from Haskell types back to C types. The Int fields are C ints: 4 bytes each.
     let (SDLSurfaceFlags flagsWord) = flags
-    let formatWord = pixelFormatToCUInt format -- Use helper function
+        formatWord = pixelFormatToCUInt format -- Use helper function
     #{poke SDL_Surface, flags} ptr flagsWord -- Poke as CUInt
     #{poke SDL_Surface, format} ptr formatWord -- Poke as Word32
-    #{poke SDL_Surface, w} ptr w
-    #{poke SDL_Surface, h} ptr h
-    #{poke SDL_Surface, pitch} ptr pitch
+    #{poke SDL_Surface, w} ptr (fromIntegral w :: CInt)
+    #{poke SDL_Surface, h} ptr (fromIntegral h :: CInt)
+    #{poke SDL_Surface, pitch} ptr (fromIntegral pitch :: CInt)
     #{poke SDL_Surface, pixels} ptr pixels
-    #{poke SDL_Surface, refcount} ptr refcount -- Poke refcount
+    #{poke SDL_Surface, refcount} ptr (fromIntegral refcount :: CInt)
+    #{poke SDL_Surface, reserved} ptr reserved
 
 -- Struct Types (Haskell Representation)
 

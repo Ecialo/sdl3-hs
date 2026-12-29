@@ -86,6 +86,8 @@ module SDL3.Gamepad
 
   , SDLGamepadBindingType(..)
   , SDLGamepadBinding(..)
+  , SDLGamepadBindingInput(..)
+  , SDLGamepadBindingOutput(..)
 
     -- * Constants
   , sdlPropGamepadCapMonoLEDBoolean
@@ -286,16 +288,18 @@ data SDLGamepadBinding = SDLGamepadBinding
   , bindingOutput    :: SDLGamepadBindingOutput
   } deriving (Eq, Show)
 
+-- | The button, axis or hat a binding reads. The numbers are C ints, the width of the fields.
 data SDLGamepadBindingInput
-  = BindingInputButton Int
-  | BindingInputAxis Int Int Int
-  | BindingInputHat Int Int
+  = BindingInputButton CInt
+  | BindingInputAxis CInt CInt CInt
+  | BindingInputHat CInt CInt
   | BindingInputNone
   deriving (Eq, Show)
 
+-- | The button or axis a binding writes.
 data SDLGamepadBindingOutput
   = BindingOutputButton SDLGamepadButton
-  | BindingOutputAxis SDLGamepadAxis Int Int
+  | BindingOutputAxis SDLGamepadAxis CInt CInt
   | BindingOutputNone
   deriving (Eq, Show)
 
@@ -342,7 +346,7 @@ instance Storable SDLGamepadBinding where
         (#poke SDL_GamepadBinding, input.hat.hat_mask) ptr mask
       BindingInputNone -> return ()
     case o of
-      BindingOutputButton (SDLGamepadButton btn) -> (#poke SDL_GamepadBinding, output.button) ptr ((fromIntegral btn) :: CChar)
+      BindingOutputButton (SDLGamepadButton btn) -> (#poke SDL_GamepadBinding, output.button) ptr ((fromIntegral btn) :: CInt)
       BindingOutputAxis (SDLGamepadAxis ax) min' max' -> do
         (#poke SDL_GamepadBinding, output.axis.axis) ptr ax
         (#poke SDL_GamepadBinding, output.axis.axis_min) ptr min'
