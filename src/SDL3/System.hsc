@@ -93,6 +93,12 @@ module SDL3.System
 
 import Foreign
 import Foreign.C.Types
+import Control.Monad (when)
+import Data.IORef
+import System.IO.Unsafe (unsafePerformIO)
+import SDL3.Callback (SDLCallback)
+import SDL3.Callback.Internal
+import SDL3.Video (SDLWindow(..))
 
 #if defined(SDL_PLATFORM_WIN32) || defined(SDL_PLATFORM_WINGDK)
 import SDL3.Video (SDLDisplayID)
@@ -138,11 +144,22 @@ foreign import ccall "wrapper"
 foreign import ccall "SDL_SetWindowsMessageHook"
   sdlSetWindowsMessageHookRaw :: FunPtr SDLWindowsMessageHook -> Ptr () -> IO ()
 
--- | Haskell wrapper for SDL_SetWindowsMessageHook.
+-- | Set a callback for every Windows message.
+--
+-- Installing a hook releases the one it replaces. If the callback throws, the exception
+-- is logged and the message is left to SDL.
 sdlSetWindowsMessageHook :: SDLWindowsMessageHook -> Ptr () -> IO ()
 sdlSetWindowsMessageHook callback userdata = do
-  funPtr <- wrapSDLWindowsMessageHook callback
-  sdlSetWindowsMessageHookRaw funPtr userdata
+  (cb, ()) <- withNewCallback Nothing userdata
+    (\slot -> wrapSDLWindowsMessageHook (\ud msg -> runCallback slot "Windows message hook" (pure True) (callback ud msg)))
+    (\_ fun -> sdlSetWindowsMessageHookRaw fun userdata)
+  -- The hook runs on the thread handling the Windows event loop, the main thread.
+  old <- swapCallbackCell windowsMessageHookCell (Just cb)
+  mapM_ releaseCallback old
+
+{-# NOINLINE windowsMessageHookCell #-}
+windowsMessageHookCell :: CallbackCell (SDLCallback SDLWindowsMessageHook)
+windowsMessageHookCell = unsafePerformIO newCallbackCell
 
 #endif
 
@@ -182,11 +199,22 @@ foreign import ccall "wrapper"
 foreign import ccall "SDL_SetX11EventHook"
   sdlSetX11EventHookRaw :: FunPtr SDLX11EventHook -> Ptr () -> IO ()
 
--- | Haskell wrapper for SDL_SetX11EventHook.
+-- | Set a callback for every X11 event.
+--
+-- Installing a hook releases the one it replaces. If the callback throws, the exception
+-- is logged and the event is left to SDL.
 sdlSetX11EventHook :: SDLX11EventHook -> Ptr () -> IO ()
 sdlSetX11EventHook callback userdata = do
-  funPtr <- wrapSDLX11EventHook callback
-  sdlSetX11EventHookRaw funPtr userdata
+  (cb, ()) <- withNewCallback Nothing userdata
+    (\slot -> wrapSDLX11EventHook (\ud ev -> runCallback slot "X11 event hook" (pure True) (callback ud ev)))
+    (\_ fun -> sdlSetX11EventHookRaw fun userdata)
+  -- The hook runs on the thread handling the X11 event loop, the main thread.
+  old <- swapCallbackCell x11EventHookCell (Just cb)
+  mapM_ releaseCallback old
+
+{-# NOINLINE x11EventHookCell #-}
+x11EventHookCell :: CallbackCell (SDLCallback SDLX11EventHook)
+x11EventHookCell = unsafePerformIO newCallbackCell
 
 -- Linux-Specific Functions
 #ifdef SDL_PLATFORM_LINUX
@@ -215,11 +243,37 @@ foreign import ccall "wrapper"
 foreign import ccall "SDL_SetiOSAnimationCallback"
   sdlSetiOSAnimationCallbackRaw :: SDLWindow -> Int -> FunPtr SDLiOSAnimationCallback -> Ptr () -> IO Bool
 
--- | Haskell wrapper for SDL_SetiOSAnimationCallback.
-sdlSetiOSAnimationCallback :: SDLWindow -> Int -> SDLiOSAnimationCallback -> Ptr () -> IO Bool
-sdlSetiOSAnimationCallback window interval callback callbackParam = do
-  funPtr <- wrapSDLiOSAnimationCallback callback
-  sdlSetiOSAnimationCallbackRaw window interval funPtr callbackParam
+-- | Set the animation callback on Apple iOS (SDL_SetiOSAnimationCallback).
+--
+-- 'Nothing' removes the callback for this window and interval. Installing one releases
+-- the callback it replaces. If the callback throws, the exception is logged.
+sdlSetiOSAnimationCallback :: SDLWindow -> Int -> Maybe (SDLiOSAnimationCallback, Ptr ()) -> IO Bool
+sdlSetiOSAnimationCallback window interval maybeCallback = do
+  cell <- registryCell animationCallbacks (windowPtr window, interval)
+  case maybeCallback of
+    Nothing -> do
+      ok <- sdlSetiOSAnimationCallbackRaw window interval nullFunPtr nullPtr
+      old <- if ok then takeCallbackCell cell else pure Nothing
+      mapM_ retireCallback old
+      pure ok
+    Just (callback, callbackParam) -> do
+      (cb, ok) <- withNewCallback Nothing callbackParam
+        (\slot -> wrapSDLiOSAnimationCallback (\ud -> runCallback slot "iOS animation" (pure ()) (callback ud)))
+        (\_ fun -> sdlSetiOSAnimationCallbackRaw window interval fun callbackParam)
+      if not ok
+        then releaseCallback cb >> pure False
+        else do
+          old <- swapCallbackCell cell (Just cb)
+          mapM_ retireCallback old
+          pure ok
+
+windowPtr :: SDLWindow -> Ptr ()
+windowPtr (SDLWindow p) = castPtr p
+
+-- One callback per window and interval; SDL has no getter for them.
+{-# NOINLINE animationCallbacks #-}
+animationCallbacks :: CellRegistry (Ptr (), Int) (SDLCallback SDLiOSAnimationCallback)
+animationCallbacks = unsafePerformIO newCellRegistry
 
 -- | Enable or disable the SDL event pump on Apple iOS (SDL_SetiOSEventPump).
 foreign import ccall "SDL_SetiOSEventPump"
@@ -313,12 +367,24 @@ foreign import ccall "wrapper"
 foreign import ccall "SDL_RequestAndroidPermission"
   sdlRequestAndroidPermissionRaw :: CString -> FunPtr SDLRequestAndroidPermissionCallback -> Ptr () -> IO Bool
 
--- | Haskell wrapper for SDL_RequestAndroidPermission.
+-- | Request Android permissions asynchronously (SDL_RequestAndroidPermission).
+--
+-- The callback runs once and is released by the library. If it throws, the exception is
+-- logged.
 sdlRequestAndroidPermission :: String -> SDLRequestAndroidPermissionCallback -> Ptr () -> IO Bool
-sdlRequestAndroidPermission permission cb userdata = do
-  cPermission <- newCString permission
-  funPtr <- wrapSDLRequestAndroidPermissionCallback cb
-  sdlRequestAndroidPermissionRaw cPermission funPtr userdata
+sdlRequestAndroidPermission permission cb userdata =
+  withCString permission $ \cPermission -> do
+    self <- newIORef nullFunPtr
+    (h, ok) <- withNewCallback Nothing userdata
+      (\slot -> do
+          fun <- wrapSDLRequestAndroidPermissionCallback $ \ud perm granted -> do
+            own <- readIORef self
+            retireCallback (SDLCallback own slot Nothing nullPtr)   -- one-shot
+            runCallback slot "Android permission" (pure ()) (cb ud perm granted)
+          writeIORef self (castFunPtr fun)
+          pure fun)
+      (\_ fun -> sdlRequestAndroidPermissionRaw cPermission fun userdata)
+    if ok then pure True else releaseCallback h >> pure False
 
 -- | Show an Android toast notification (SDL_ShowAndroidToast).
 foreign import ccall "SDL_ShowAndroidToast"

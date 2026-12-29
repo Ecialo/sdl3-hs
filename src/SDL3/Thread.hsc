@@ -95,6 +95,10 @@ type SDLTLSID = SDLAtomicInt -- Keep as is, relies on SDL.Atomic definition
 
 -- | The function passed to 'sdlCreateThread' as the new thread's entry point.
 -- The function takes the userdata pointer and returns an exit status code.
+--
+-- Make it with a @foreign import ccall "wrapper"@ import. Unlike the callbacks other
+-- functions accept, this one is yours to keep alive: SDL may call it until the thread has
+-- ended, so free it with 'freeHaskellFunPtr' only after 'sdlWaitThread' has returned.
 type SDLThreadFunction = FunPtr (Ptr () -> IO CInt)
 
 -- | The SDL thread priority enumeration.

@@ -70,6 +70,11 @@ import Foreign.Storable (Storable, peek)
 import Foreign.Marshal.Utils (maybeWith, toBool)
 import Data.Bits (Bits)
 import SDL3.Surface (SDLSurface(..)) -- SDLSurface is the data type, we need Ptr SDLSurface
+import Control.Monad (when)
+import Data.IORef
+import System.IO.Unsafe (unsafePerformIO)
+import SDL3.Callback (SDLCallback)
+import SDL3.Callback.Internal
 
 -- Opaque C struct types
 data SDL_Tray
@@ -246,8 +251,12 @@ sdlInsertTrayEntryAt (SDLTrayMenu menuPtr) pos mLabel (SDLTrayEntryFlags flags) 
 foreign import ccall unsafe "SDL_RemoveTrayEntry"
   c_sdlRemoveTrayEntry :: Ptr SDL_TrayEntry -> IO ()
 
+-- | Releases the entry's callback, if any.
 sdlRemoveTrayEntry :: SDLTrayEntry -> IO ()
-sdlRemoveTrayEntry (SDLTrayEntry entryPtr) = c_sdlRemoveTrayEntry entryPtr
+sdlRemoveTrayEntry (SDLTrayEntry entryPtr) = do
+  cb <- forgetCell trayEntryCallbacks entryPtr
+  c_sdlRemoveTrayEntry entryPtr
+  mapM_ releaseCallback cb
 
 -- | Sets the text label for a menu entry. Pass Nothing to remove label.
 foreign import ccall unsafe "SDL_SetTrayEntryLabel"
@@ -305,16 +314,30 @@ foreign import ccall "wrapper"
   mkTrayCallback :: SDLTrayCallback -> IO (FunPtr SDLTrayCallback)
 
 -- | Set the callback function and userdata for a menu entry.
+--
+-- Installing a callback releases the one it replaces, as does 'Nothing'; 'sdlRemoveTrayEntry'
+-- releases it too. A callback left on an entry whose tray is destroyed with 'sdlDestroyTray'
+-- has to be cleared first. If the callback throws, the exception is logged.
 foreign import ccall unsafe "SDL_SetTrayEntryCallback"
   c_sdlSetTrayEntryCallback :: Ptr SDL_TrayEntry -> FunPtr SDLTrayCallback -> Ptr () -> IO ()
 
 sdlSetTrayEntryCallback :: SDLTrayEntry -> Maybe (SDLTrayCallback, Ptr ()) -> IO ()
-sdlSetTrayEntryCallback (SDLTrayEntry entryPtr) Nothing =
-  c_sdlSetTrayEntryCallback entryPtr nullFunPtr nullPtr
-sdlSetTrayEntryCallback (SDLTrayEntry entryPtr) (Just (callback, userdata)) = do
-  -- Create the function pointer from the Haskell function
-  callbackFunPtr <- mkTrayCallback callback
-  c_sdlSetTrayEntryCallback entryPtr callbackFunPtr userdata
+sdlSetTrayEntryCallback (SDLTrayEntry entryPtr) maybeCallback = do
+  -- Tray entries have no properties and no getter for their callback: keep the handle here.
+  cell <- registryCell trayEntryCallbacks entryPtr
+  case maybeCallback of
+    Nothing -> replaceCallback cell Nothing (\fp -> c_sdlSetTrayEntryCallback entryPtr fp nullPtr)
+    Just (callback, userdata) -> do
+      (cb, ()) <- withNewCallback Nothing userdata
+        (\slot -> mkTrayCallback (\ud entry -> runCallback slot "tray entry" (pure ()) (callback ud entry)))
+        (\_ fp -> c_sdlSetTrayEntryCallback entryPtr fp userdata)
+      -- Tray callbacks are dispatched on the main thread, the only thread allowed to call this.
+      old <- swapCallbackCell cell (Just cb)
+      mapM_ releaseCallback old
+
+{-# NOINLINE trayEntryCallbacks #-}
+trayEntryCallbacks :: CellRegistry (Ptr SDL_TrayEntry) (SDLCallback SDLTrayCallback)
+trayEntryCallbacks = unsafePerformIO newCellRegistry
 
 -- | Programmatically clicks a menu entry, triggering its callback.
 foreign import ccall unsafe "SDL_ClickTrayEntry"

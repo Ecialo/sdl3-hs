@@ -7,6 +7,7 @@ module SDL3
     module SDL3.Bits,
     module SDL3.BlendMode,
     module SDL3.Camera,
+    module SDL3.Callback,
     module SDL3.Clipboard,
     module SDL3.CPUInfo,
     module SDL3.Dialog,
@@ -65,6 +66,7 @@ import SDL3.Bits
 import SDL3.BlendMode
 import SDL3.CPUInfo
 import SDL3.Camera
+import SDL3.Callback
 import SDL3.Clipboard
 import SDL3.Dialog
 import SDL3.Endian

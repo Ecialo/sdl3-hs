@@ -1,5 +1,34 @@
 # Revision history for sdl3
 
+## Unreleased
+
+* Callbacks handed to SDL are released again. The functions that register one
+  return an `SDLCallback` handle (`sdlAddTimer`, `sdlAddTimerNS`,
+  `sdlAddEventWatch`, `sdlAddHintCallback`, `sdlSetEventFilter`), the removal
+  functions take it (`sdlRemoveTimer`, `sdlRemoveEventWatch`,
+  `sdlRemoveHintCallback`), and every setter that replaces a callback releases
+  the previous one. Before, each registration leaked the adapter and the two
+  removal functions did nothing, because SDL compares function pointers.
+* An exception escaping from a callback is logged and swallowed instead of
+  aborting the process.
+* `sdlAddHintCallback` passes unset hint values as `Nothing`.
+* File dialogs take the callback and the filter list as Haskell values and keep
+  the filters alive until the callback has run; `newDialogFilters` and
+  `freeDialogFilters` serve `sdlShowFileDialogWithProperties`.
+* `sdlSetiOSAnimationCallback` takes `Maybe (callback, param)` and releases the
+  callback it replaces. `sdlClearClipboardData` returns a `Bool` and releases the
+  callbacks set by `sdlSetClipboardData`.
+* `SDL_PutAudioStreamDataNoCopy` is a `safe` import: SDL calls the completion
+  callback itself for a zero-length buffer, which deadlocked on one capability.
+* `SDL_Quit` and `SDL_QuitSubSystem` are `safe` imports, and `sdlQuit` first waits
+  for the callbacks of removed timers to be freed: SDL joins its timer thread on
+  quit, and that thread cannot enter Haskell while the quitting thread holds the
+  capability.
+* `sdlFlushRetiredTimers` waits for the callbacks of removed timers to be freed.
+* `sdlSetAudioStreamGetCallback`, `sdlSetAudioStreamPutCallback`,
+  `sdlPutAudioStreamDataNoCopy` and `sdlSetAudioIterationCallbacks` are exported.
+* New module `SDL3.Callback` and test suite `callback-lifecycle`.
+
 ## 0.1.0.0 -- YYYY-mm-dd
 
 * First version. Released on an unsuspecting world.

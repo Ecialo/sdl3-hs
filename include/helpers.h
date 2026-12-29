@@ -16,3 +16,6 @@ size_t wrapper_SDL_IOprintf(SDL_IOStream *context, const char *str);
 
 // Haskell-friendly wrapper for SDL_GetWindowICCProfile
 void* wrapper_SDL_GetWindowICCProfile(SDL_Window *window, size_t *size);
+
+// Haskell-friendly wrapper for SDL_LogCritical (variadic)
+void wrapper_SDL_LogCallbackException(const char *msg);

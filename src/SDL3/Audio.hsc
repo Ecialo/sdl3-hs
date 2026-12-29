@@ -82,6 +82,10 @@ module SDL3.Audio
   , sdlSetAudioStreamInputChannelMap
   , sdlSetAudioStreamOutputChannelMap
   , sdlPutAudioStreamData
+  , sdlPutAudioStreamDataNoCopy
+  , sdlSetAudioIterationCallbacks
+  , sdlSetAudioStreamGetCallback
+  , sdlSetAudioStreamPutCallback
   , sdlGetAudioStreamData
   , sdlGetAudioStreamAvailable
   , sdlGetAudioStreamQueued
@@ -118,6 +122,11 @@ import Control.Exception (bracket)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
+import Control.Monad (when)
+import Data.IORef
+import System.IO.Unsafe (unsafePerformIO)
+import SDL3.Callback (SDLCallback)
+import SDL3.Callback.Internal
 
 -- | Audio format specification
 type SDLAudioFormat = Word16
@@ -256,7 +265,8 @@ foreign import ccall "string.h memset" memset :: Ptr a -> CInt -> CSize -> IO ()
 
 -- | Foreign imports for missing SDL3 audio stream functions
 
-foreign import ccall unsafe "SDL_PutAudioStreamDataNoCopy"
+-- Safe: SDL invokes the completion callback itself for a zero-length buffer.
+foreign import ccall safe "SDL_PutAudioStreamDataNoCopy"
   c_sdlPutAudioStreamDataNoCopy :: Ptr SDLAudioStream -> Ptr () -> CInt -> FunPtr (Ptr () -> IO ()) -> Ptr () -> IO CBool
 
 foreign import ccall unsafe "SDL_PutAudioStreamPlanarData"
@@ -436,8 +446,17 @@ sdlSetAudioDeviceGain :: SDLAudioDeviceID -> Float -> IO Bool
 sdlSetAudioDeviceGain devid gain = fromCBool <$> c_sdlSetAudioDeviceGain devid (realToFrac gain)
 
 -- | Close a previously-opened audio device.
+--
+-- Callbacks installed on the device with 'sdlSetAudioPostmixCallback' or
+-- 'sdlSetAudioIterationCallbacks' are released.
 sdlCloseAudioDevice :: SDLAudioDeviceID -> IO ()
-sdlCloseAudioDevice = c_sdlCloseAudioDevice
+sdlCloseAudioDevice devid = do
+  postmix <- forgetCell postmixRegistry devid
+  iteration <- forgetCell iterationRegistry devid
+  c_sdlCloseAudioDevice devid
+  -- The device thread may still be finishing an iteration: free after the next GC.
+  mapM_ retireCallback postmix
+  releaseIteration iteration
 
 -- | Bind multiple audio streams to an audio device.
 --
@@ -615,7 +634,9 @@ type IterationCallback = IO ()
 foreign import ccall "wrapper"
   wrapIterationCallback :: IterationCallback -> IO (FunPtr IterationCallback)
 
--- | Add audio data to the stream without copying. The buffer must remain valid until the callback is called.
+-- | Add audio data to the stream without copying. The buffer must remain valid until the
+-- callback is called, which happens once, when SDL has consumed the buffer. The callback is
+-- released by the library. If it throws, the exception is logged.
 sdlPutAudioStreamDataNoCopy
   :: SDLAudioStream
   -> Ptr ()
@@ -624,8 +645,19 @@ sdlPutAudioStreamDataNoCopy
   -> Ptr ()            -- ^ Userdata
   -> IO Bool
 sdlPutAudioStreamDataNoCopy (SDLAudioStream stream) buf len callback userdata = do
-  cbPtr <- wrapNoCopyCallback callback
-  fromCBool <$> c_sdlPutAudioStreamDataNoCopy stream buf (fromIntegral len) cbPtr userdata
+  self <- newIORef nullFunPtr
+  (cb, queued) <- withNewCallback Nothing userdata
+    (\slot -> do
+        p <- wrapNoCopyCallback $ \ud -> do
+          -- One-shot: SDL calls us once and forgets the pointer, so release as we are entered.
+          fun <- readIORef self
+          retireCallback (SDLCallback fun slot Nothing nullPtr)
+          runCallback slot "audio buffer completion" (pure ()) (callback ud)
+        writeIORef self (castFunPtr p)
+        pure p)
+    (\_ p -> c_sdlPutAudioStreamDataNoCopy stream buf (fromIntegral len) p userdata)
+  when (not (fromCBool queued)) (releaseCallback cb)   -- nothing will call it
+  pure (fromCBool queued)
 
 -- | Add planar audio data to the stream.
 sdlPutAudioStreamPlanarData
@@ -638,6 +670,9 @@ sdlPutAudioStreamPlanarData (SDLAudioStream stream) channelBuffers numChannels n
   fromCBool <$> c_sdlPutAudioStreamPlanarData stream channelBuffers (fromIntegral numChannels) (fromIntegral numSamples)
 
 -- | Set iteration callbacks for an audio device.
+--
+-- Installing new callbacks releases the previous pair. If a callback throws, the exception
+-- is logged.
 sdlSetAudioIterationCallbacks
   :: SDLAudioDeviceID
   -> IO () -- ^ Start callback
@@ -645,9 +680,30 @@ sdlSetAudioIterationCallbacks
   -> Ptr () -- ^ Userdata
   -> IO ()
 sdlSetAudioIterationCallbacks devid startCb endCb userdata = do
-  startPtr <- wrapIterationCallback startCb
-  endPtr <- wrapIterationCallback endCb
-  c_sdlSetAudioIterationCallbacks devid startPtr endPtr userdata
+  (start, ()) <- withNewCallback Nothing userdata
+    (\slot -> wrapIterationCallback (guarded0 slot "audio iteration start" startCb))
+    (\_ _ -> pure ())
+  (end, ()) <- withNewCallback Nothing userdata
+    (\slot -> wrapIterationCallback (guarded0 slot "audio iteration end" endCb))
+    (\_ _ -> pure ())
+  c_sdlSetAudioIterationCallbacks devid (cbPtr start) (cbPtr end) userdata
+  cell <- registryCell iterationRegistry devid
+  old <- swapCallbackCell cell (Just (IterationCallbacks (Just start) (Just end)))
+  releaseIteration old
+
+data IterationCallbacks = IterationCallbacks (Maybe (SDLCallback (IO ()))) (Maybe (SDLCallback (IO ())))
+
+releaseIteration :: Maybe IterationCallbacks -> IO ()
+releaseIteration Nothing = pure ()
+releaseIteration (Just (IterationCallbacks start end)) = mapM_ retireCallback start >> mapM_ retireCallback end
+
+{-# NOINLINE iterationRegistry #-}
+iterationRegistry :: CellRegistry SDLAudioDeviceID IterationCallbacks
+iterationRegistry = unsafePerformIO newCellRegistry
+
+-- | Run a callback without arguments, logging an exception instead of letting it escape.
+guarded0 :: IORef Slot -> String -> IO () -> IO ()
+guarded0 slot what body = runCallback slot what (pure ()) body
 
 --
 -- Data must match the current input format. Returns 'False' on failure.
@@ -729,36 +785,83 @@ sdlUnlockAudioStream (SDLAudioStream stream) = fromCBool <$> c_sdlUnlockAudioStr
 --
 -- The callback fires before data is obtained, allowing on-demand addition via 'sdlPutAudioStreamData'.
 -- Pass 'Nothing' for the callback to disable it. Returns 'False' on failure (e.g., if stream is null).
+-- The library tracks the callback installed on the stream and releases it when it is replaced,
+-- cleared, or the stream is destroyed. If the callback throws, the exception is logged.
 sdlSetAudioStreamGetCallback :: SDLAudioStream -> Maybe (SDLAudioStreamCallback, Ptr ()) -> IO Bool
-sdlSetAudioStreamGetCallback (SDLAudioStream stream) maybeCallback =
-  case maybeCallback of
-    Nothing -> fromCBool <$> c_sdlSetAudioStreamGetCallback stream nullFunPtr nullPtr
-    Just (callback, userdata) -> do
-      callbackPtr <- makeAudioStreamCallback callback
-      fromCBool <$> c_sdlSetAudioStreamGetCallback stream callbackPtr userdata
+sdlSetAudioStreamGetCallback stream =
+  setStreamCallback streamGetKey c_sdlSetAudioStreamGetCallback "audio stream get" stream
 
 -- | Set a callback that runs when data is added to an audio stream.
 --
 -- The callback fires after data is added, allowing immediate retrieval via 'sdlGetAudioStreamData'.
 -- Pass 'Nothing' for the callback to disable it. Returns 'False' on failure (e.g., if stream is null).
+-- Released like the callback of 'sdlSetAudioStreamGetCallback'.
 sdlSetAudioStreamPutCallback :: SDLAudioStream -> Maybe (SDLAudioStreamCallback, Ptr ()) -> IO Bool
-sdlSetAudioStreamPutCallback (SDLAudioStream stream) maybeCallback =
+sdlSetAudioStreamPutCallback stream =
+  setStreamCallback streamPutKey c_sdlSetAudioStreamPutCallback "audio stream put" stream
+
+-- The callbacks installed on a stream are remembered in the stream's own properties, so that
+-- replacing them, or destroying the stream, can release them.
+{-# NOINLINE streamGetKey #-}
+streamGetKey :: String
+streamGetKey = "sdl3-hs.audio-stream.get-callback"
+
+{-# NOINLINE streamPutKey #-}
+streamPutKey :: String
+streamPutKey = "sdl3-hs.audio-stream.put-callback"
+
+streamCell :: String -> SDLAudioStream -> IO (Maybe (CallbackCell (SDLCallback SDLAudioStreamCallback)))
+streamCell key stream = do
+  props <- sdlGetAudioStreamProperties stream
+  traverse (\ps -> propertyCell ps key) props
+
+setStreamCallback :: String
+                  -> (Ptr SDLAudioStream -> FunPtr SDLAudioStreamCallback -> Ptr () -> IO CBool)
+                  -> String -> SDLAudioStream -> Maybe (SDLAudioStreamCallback, Ptr ()) -> IO Bool
+setStreamCallback key install what (SDLAudioStream p) maybeCallback =
   case maybeCallback of
-    Nothing -> fromCBool <$> c_sdlSetAudioStreamPutCallback stream nullFunPtr nullPtr
+    Nothing -> do
+      ok <- fromCBool <$> install p nullFunPtr nullPtr
+      -- SDL_SetAudioStream*Callback takes the stream lock that the audio thread holds across
+      -- the callback: once it returns, the old callback is not running and cannot be entered again.
+      old <- if ok then streamCell key (SDLAudioStream p) >>= traverse takeCallbackCell else pure Nothing
+      mapM_ (mapM_ releaseCallback) old
+      pure ok
     Just (callback, userdata) -> do
-      callbackPtr <- makeAudioStreamCallback callback
-      fromCBool <$> c_sdlSetAudioStreamPutCallback stream callbackPtr userdata
+      (cb, registered) <- withNewCallback Nothing userdata
+        (\slot -> makeAudioStreamCallback (\ud st a t -> runCallback slot what (pure ()) (callback ud st a t)))
+        (\_ fp -> install p fp userdata)
+      let ok = fromCBool registered
+      if not ok
+        then releaseCallback cb >> pure False
+        else do
+          cell <- streamCell key (SDLAudioStream p)
+          old <- maybe (pure Nothing) (\c -> swapCallbackCell c (Just cb)) cell
+          mapM_ releaseCallback old
+          pure True
 
 -- | Free an audio stream, releasing all allocated data and unbinding it from devices.
 --
--- If created with 'sdlOpenAudioDeviceStream', the associated device is also closed.
+-- The callbacks installed with 'sdlSetAudioStreamGetCallback', 'sdlSetAudioStreamPutCallback'
+-- and 'sdlOpenAudioDeviceStream' are released as well.
 sdlDestroyAudioStream :: SDLAudioStream -> IO ()
-sdlDestroyAudioStream (SDLAudioStream stream) = c_sdlDestroyAudioStream stream
+sdlDestroyAudioStream stream@(SDLAudioStream p) = do
+  get <- streamCallbacksToRelease streamGetKey stream
+  put <- streamCallbacksToRelease streamPutKey stream
+  c_sdlDestroyAudioStream p
+  -- SDL has unbound the stream and waited for the device thread to let go of it.
+  mapM_ releaseCallback (get ++ put)
+  where
+    streamCallbacksToRelease key st = do
+      mcell <- streamCell key st >>= traverse takeCallbackCell
+      pure (maybe [] (maybe [] pure) mcell)
 
 -- | Convenience function to open an audio device, create a stream, and bind it.
 --
 -- The device starts paused; use 'sdlResumeAudioStreamDevice' to start playback.
 -- Pass 'Nothing' for 'spec' to let SDL choose the format. Returns 'Nothing' on failure.
+-- A callback given here is installed as the stream's get callback; it is released by
+-- 'sdlSetAudioStreamGetCallback' or 'sdlDestroyAudioStream'.
 sdlOpenAudioDeviceStream :: SDLAudioDeviceID -> Maybe SDLAudioSpec -> Maybe (SDLAudioStreamCallback, Ptr ()) -> IO (Maybe SDLAudioStream)
 sdlOpenAudioDeviceStream devid maybeSpec maybeCallback =
   bracket (case maybeSpec of
@@ -769,23 +872,57 @@ sdlOpenAudioDeviceStream devid maybeSpec maybeCallback =
                poke ptr spec
                return ptr
           ) free $ \specPtr -> do
-    (callbackPtr, userdata) <- case maybeCallback of
-      Nothing -> return (nullFunPtr, nullPtr)
-      Just (callback, ud) -> (,ud) <$> makeAudioStreamCallback callback
-    streamPtr <- c_sdlOpenAudioDeviceStream devid specPtr callbackPtr userdata
-    return $ if streamPtr == nullPtr then Nothing else Just (SDLAudioStream streamPtr)
+    (callback, streamPtr) <- case maybeCallback of
+      Nothing -> (,) Nothing <$> c_sdlOpenAudioDeviceStream devid specPtr nullFunPtr nullPtr
+      Just (cb, ud) -> do
+        (h, ptr) <- withNewCallback Nothing ud
+          (\slot -> makeAudioStreamCallback (\a b c d -> runCallback slot "audio stream get" (pure ()) (cb a b c d)))
+          (\_ fp -> c_sdlOpenAudioDeviceStream devid specPtr fp ud)
+        pure (Just h, ptr)
+    if streamPtr == nullPtr
+      then mapM_ releaseCallback callback >> pure Nothing
+      else do
+        let stream = SDLAudioStream streamPtr
+        cell <- streamCell streamGetKey stream
+        _ <- maybe (pure Nothing) (\c -> swapCallbackCell c callback) cell
+        pure (Just stream)
 
 -- | Set a callback that fires when data is about to be fed to an audio device.
 --
 -- Useful for final mix adjustments. The callback receives data in 'SDL_AUDIO_F32' format.
--- Pass 'Nothing' to disable the callback. Returns 'False' on failure.
+-- Pass 'Nothing' to disable the callback. Returns 'False' on failure. Installing a new
+-- callback releases the previous one; 'sdlCloseAudioDevice' releases the last one. If the
+-- callback throws, the exception is logged.
 sdlSetAudioPostmixCallback :: SDLAudioDeviceID -> Maybe (SDLAudioPostmixCallback, Ptr ()) -> IO Bool
 sdlSetAudioPostmixCallback devid maybeCallback =
   case maybeCallback of
-    Nothing -> fromCBool <$> c_sdlSetAudioPostmixCallback devid nullFunPtr nullPtr
+    Nothing -> do
+      ok <- fromCBool <$> c_sdlSetAudioPostmixCallback devid nullFunPtr nullPtr
+      if ok then retirePostmix else pure False
     Just (callback, userdata) -> do
-      callbackPtr <- makeAudioPostmixCallback callback
-      fromCBool <$> c_sdlSetAudioPostmixCallback devid callbackPtr userdata
+      (cb, registered) <- withNewCallback Nothing userdata
+        (\slot -> makeAudioPostmixCallback (\ud spec buf n -> runCallback slot "audio postmix" (pure ()) (callback ud spec buf n)))
+        (\_ fp -> c_sdlSetAudioPostmixCallback devid fp userdata)
+      let ok = fromCBool registered
+      if not ok
+        then releaseCallback cb >> pure False
+        else do
+          cell <- registryCell postmixRegistry devid
+          -- SDL_SetAudioPostmixCallback does not synchronise with the device thread, which may
+          -- be entering the callback being replaced: free that one only after the next GC.
+          old <- swapCallbackCell cell (Just cb)
+          mapM_ retireCallback old
+          pure ok
+  where
+    retirePostmix = do
+      cell <- registryCell postmixRegistry devid
+      old <- takeCallbackCell cell
+      mapM_ retireCallback old
+      pure True
+
+{-# NOINLINE postmixRegistry #-}
+postmixRegistry :: CellRegistry SDLAudioDeviceID (SDLCallback SDLAudioPostmixCallback)
+postmixRegistry = unsafePerformIO newCellRegistry
 
 -- | Load WAV data from an SDL_IOStream.
 --

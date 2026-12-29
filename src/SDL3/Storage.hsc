@@ -42,6 +42,8 @@ import Foreign
 import Foreign.C
 import SDL3.Filesystem (SDLPathInfo, SDLEnumerationResult(..), SDLGlobFlags(..))
 import SDL3.Properties (SDLPropertiesID)
+import Control.Exception (bracket)
+import SDL3.Callback.Internal
 
 -- | An opaque handle representing a storage container.
 data SDLStorage
@@ -184,13 +186,14 @@ sdlCreateStorageDirectory storage path =
     sdlCreateStorageDirectory_ storage pathPtr
 
 -- | Enumerate a directory in a storage container through a callback.
+--
+-- The callback only lives for this call; an exception it throws propagates out of
+-- 'sdlEnumerateStorageDirectory' once SDL has finished with the directory.
 sdlEnumerateStorageDirectory :: Ptr SDLStorage -> Maybe String -> (Ptr () -> CString -> CString -> IO SDLEnumerationResult) -> Ptr () -> IO Bool
 sdlEnumerateStorageDirectory storage path callback userdata =
-  maybeWith withCString path $ \pathPtr -> do
-    callbackPtr <- mkEnumerateCallback $ \ud p n -> fromIntegral . fromEnum <$> callback ud p n
-    result <- sdlEnumerateStorageDirectory_ storage pathPtr callbackPtr userdata
-    freeHaskellFunPtr callbackPtr
-    return result
+  maybeWith withCString path $ \pathPtr ->
+    bracket (newCallback Nothing userdata (\_ -> mkEnumerateCallback (\ud p n -> fromIntegral . fromEnum <$> callback ud p n)))
+            freeCallback $ \cb -> sdlEnumerateStorageDirectory_ storage pathPtr (cbPtr cb) userdata
 
 -- | Remove a file or an empty directory in a writable storage container.
 sdlRemoveStoragePath :: Ptr SDLStorage -> String -> IO Bool

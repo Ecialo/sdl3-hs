@@ -43,7 +43,10 @@ import Foreign.Marshal.Alloc (alloca)
 import Foreign.Marshal.Array
 import Foreign.Ptr
 import Foreign.Storable (peek, poke)
+import Foreign.Marshal.Utils (withMany)
 import System.IO.Unsafe (unsafePerformIO)
+import SDL3.Callback (SDLCallback)
+import SDL3.Callback.Internal
 
 -- | Callback function for providing clipboard data when requested
 type SDLClipboardDataCallback =
@@ -114,7 +117,12 @@ sdlGetPrimarySelectionText = do
 foreign import ccall "SDL_HasPrimarySelectionText"
   sdlHasPrimarySelectionText :: IO CBool
 
--- | Set clipboard data with mime types and callbacks
+-- | Set clipboard data with mime types and callbacks.
+--
+-- SDL calls @cleanup@ once, when this data is replaced through another call to this
+-- function or cleared with 'sdlClearClipboardData'; both callbacks are released by the
+-- library then. The mime type strings are copied by SDL during the call. If a callback
+-- throws, the exception is logged.
 foreign import ccall "SDL_SetClipboardData"
   sdlSetClipboardDataRaw ::
     FunPtr SDLClipboardDataCallback -> -- callback
@@ -131,26 +139,44 @@ sdlSetClipboardData ::
   [String] ->
   IO Bool
 sdlSetClipboardData callback cleanup userdata mimeTypes = do
-  withArrayLen (map (unsafeToText . noNullPtr) mimeTypes) $ \len mimeArray -> do
-    callbackPtr <- makeCallback callback
-    cleanupPtr <- makeCleanup cleanup
-    result <-
-      sdlSetClipboardDataRaw
-        callbackPtr
-        cleanupPtr
-        userdata
-        mimeArray
-        (fromIntegral len)
-    return $ cbool result
-  where
-    -- Ensure non-null text conversion
-    unsafeToText s = unsafePerformIO $ newCString s
-    noNullPtr "" = "null"
-    noNullPtr s = s
+  (dataCb, ()) <- withNewCallback Nothing userdata
+    (\slot -> makeCallback (\ud mime size -> runCallback slot "clipboard data" (pure nullPtr) (callback ud mime size)))
+    (\_ _ -> pure ())
+  (cleanupCb, ()) <- withNewCallback Nothing userdata
+    (\slot -> makeCleanup (\ud -> runCallback slot "clipboard cleanup" (pure ()) (cleanup ud)))
+    (\_ _ -> pure ())
+  result <- withMany withCString mimeTypes $ \cMimes ->
+    withArrayLen cMimes $ \len mimeArray ->
+      sdlSetClipboardDataRaw (cbPtr dataCb) (cbPtr cleanupCb) userdata mimeArray (fromIntegral len)
+  let success = cbool result
+  if not success
+    then releaseCallback dataCb >> releaseCallback cleanupCb >> pure False
+    else do
+      -- SDL has run the previous pair's cleanup inside the call, so that pair is dead.
+      old <- swapCallbackCell clipboardCell (Just (dataCb, cleanupCb))
+      releaseClipboardPair old
+      pure True
 
--- | Clear clipboard data
+-- | Clear clipboard data through the callbacks set with 'sdlSetClipboardData'
+-- (SDL_ClearClipboardData), releasing them.
+sdlClearClipboardData :: IO Bool
+sdlClearClipboardData = do
+  result <- sdlClearClipboardDataRaw
+  old <- takeCallbackCell clipboardCell
+  releaseClipboardPair old
+  pure (cbool result)
+
 foreign import ccall "SDL_ClearClipboardData"
-  sdlClearClipboardData :: IO CBool
+  sdlClearClipboardDataRaw :: IO CBool
+
+-- The pair currently installed: SDL runs its cleanup synchronously when it is replaced or
+-- cleared, so the pair is released by those calls, not by the cleanup itself.
+{-# NOINLINE clipboardCell #-}
+clipboardCell :: CallbackCell (SDLCallback SDLClipboardDataCallback, SDLCallback SDLClipboardCleanupCallback)
+clipboardCell = unsafePerformIO newCallbackCell
+
+releaseClipboardPair :: Maybe (SDLCallback SDLClipboardDataCallback, SDLCallback SDLClipboardCleanupCallback) -> IO ()
+releaseClipboardPair = mapM_ (\(d, c) -> releaseCallback d >> releaseCallback c)
 
 -- | Get clipboard data for a specific mime type
 foreign import ccall "SDL_GetClipboardData"

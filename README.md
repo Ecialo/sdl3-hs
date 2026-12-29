@@ -83,6 +83,48 @@ capabilities (`-with-rtsopts=-N2`, or `+RTS -N2` at run time). With the default
 single one every `safe` foreign call hands it over to the other thread and
 waits for it back.
 
+## Callbacks
+
+Every function that hands a Haskell callback to SDL returns an `SDLCallback`
+handle, or frees the callback itself. Keep the handle while SDL may call the
+callback and release it with the matching function:
+
+```haskell
+Just timer <- sdlAddTimer 1000 onTick nullPtr
+...
+sdlRemoveTimer timer
+
+Just watch <- sdlAddEventWatch onEvent nullPtr
+...
+sdlRemoveEventWatch watch
+```
+
+Dropping a handle releases nothing. Callbacks that replace an existing one
+(`sdlSetEventFilter`, `sdlSetTrayEntryCallback`, `sdlSetRelativeMouseTransform`,
+the audio stream and device callbacks) release it for you, as do the functions
+that destroy their object (`sdlDestroyAudioStream`, `sdlCloseAudioDevice`,
+`sdlRemoveTrayEntry`). One-shot callbacks (`sdlRunOnMainThread`,
+`sdlPutAudioStreamDataNoCopy`, the file dialogs) release themselves when SDL
+calls them.
+
+A callback is released only once SDL cannot call it any more. For timers that
+moment is on SDL's timer thread, so `sdlRemoveTimer` returns before the memory
+is back; `SDL3.Callback.callbackLiveCount` says how many callbacks are
+registered right now, which makes leaks visible.
+
+An exception escaping from a callback is logged with
+`SDL_LOG_PRIORITY_CRITICAL` and turned into a neutral result (a timer stops, an
+event filter lets the event through) instead of killing the process. The
+callbacks of `sdlFilterEvents`, `sdlEnumerateDirectory` and
+`sdlEnumerateStorageDirectory` run to completion within their call; an
+exception from those reaches the caller.
+
+## Tests
+
+`cabal test` runs the `callback-lifecycle` suite: it checks that registered
+callbacks are released, that removal removes, and that exceptions stay
+contained. It needs no display.
+
 ## Build Flags
 
 - `examples`: builds all example executables (`cabal build -fexamples`)

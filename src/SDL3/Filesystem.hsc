@@ -46,6 +46,8 @@ module SDL3.Filesystem
 
 import Foreign hiding (free)
 import Foreign.C
+import Control.Exception (bracket)
+import SDL3.Callback.Internal
 import SDL3.Stdinc (SDLTime)
 
 -- | Type of OS-provided default folder (enum).
@@ -166,14 +168,15 @@ sdlGetUserFolder folder = do
 sdlCreateDirectory :: String -> IO Bool
 sdlCreateDirectory path = withCString path sdlCreateDirectory_
 
--- | Enumerate a directory through a callback function
+-- | Enumerate a directory through a callback function.
+--
+-- The callback only lives for this call; an exception it throws propagates out of
+-- 'sdlEnumerateDirectory' once SDL has finished with the directory.
 sdlEnumerateDirectory :: String -> SDLEnumerateDirectoryCallback -> Ptr () -> IO Bool
 sdlEnumerateDirectory path callback userdata =
-  withCString path $ \pathPtr -> do
-    callbackPtr <- makeEnumerateCallback callback
-    result <- sdlEnumerateDirectory_ pathPtr callbackPtr userdata
-    freeHaskellFunPtr callbackPtr
-    return result
+  withCString path $ \pathPtr ->
+    bracket (newCallback Nothing userdata (\_ -> makeEnumerateCallback callback))
+            freeCallback $ \cb -> sdlEnumerateDirectory_ pathPtr (cbPtr cb) userdata
 
 -- | Remove a file or empty directory
 sdlRemovePath :: String -> IO Bool

@@ -23,6 +23,7 @@ module SDL3.Hints
   , pattern SDL_HINT_OVERRIDE
 
     -- * Hint Functions
+  , SDLHintCallback
   , sdlSetHintWithPriority
   , sdlSetHint
   , sdlResetHint
@@ -188,6 +189,9 @@ module SDL3.Hints
 
 import Foreign
 import Foreign.C
+import Data.Maybe (fromMaybe)
+import SDL3.Callback (SDLCallback)
+import SDL3.Callback.Internal
 
 -- | Enumeration of hint priorities, influencing hint setting behavior.
 newtype SDLHintPriority = SDLHintPriority CInt
@@ -249,36 +253,41 @@ sdlGetHintBoolean name defaultValue =
   withCString name $ \namePtr ->
     sdlGetHintBoolean_ namePtr defaultValue
 
--- | Read a C string that SDL may leave NULL, passing NULL on as an empty string.
-peekCStringOrEmpty :: CString -> IO String
-peekCStringOrEmpty cstr
-  | cstr == nullPtr = return ""
-  | otherwise = peekCString cstr
+-- | A callback for hint changes: userdata, the hint's name, its previous value and its new
+-- value. Either value is 'Nothing' when the hint had no value: a hint that has never been
+-- set calls back with 'Nothing' for both.
+type SDLHintCallback = Ptr () -> String -> Maybe String -> Maybe String -> IO ()
 
 -- | Add a function to watch a particular hint.
--- The callback is called right away with the hint's current value and then on every
--- change; SDL does so on the thread that changes the hint, while holding the hint lock.
--- A missing value (no previous value, or the hint being unset) arrives as an empty string.
-sdlAddHintCallback :: String -> (Ptr () -> String -> String -> String -> IO ()) -> Ptr () -> IO Bool
+--
+-- SDL calls the callback right away with the hint's current value and then on every change,
+-- on the thread that changes the hint. Keep the returned handle and pass it to
+-- 'sdlRemoveHintCallback'. Returns 'Nothing' if SDL refused the watch. If the callback
+-- throws, the exception is logged.
+sdlAddHintCallback :: String -> SDLHintCallback -> Ptr () -> IO (Maybe (SDLCallback SDLHintCallback))
 sdlAddHintCallback name callback userdata =
   withCString name $ \namePtr -> do
-    callbackPtr <- mkHintCallback $ \ud ptrName oldVal newVal -> do
-      nameStr <- peekCString ptrName
-      oldStr <- peekCStringOrEmpty oldVal
-      newStr <- peekCStringOrEmpty newVal
-      callback ud nameStr oldStr newStr
-    sdlAddHintCallback_ namePtr callbackPtr userdata
+    (raw, registered) <- withNewCallback (Just name) userdata
+      (\slot -> mkHintCallback $ \ud ptrName oldVal newVal ->
+          runCallback slot "SDL hint callback" (pure ()) $ do
+            nameStr <- peekCString ptrName
+            oldStr <- peekCStringMaybe oldVal
+            newStr <- peekCStringMaybe newVal
+            callback ud nameStr oldStr newStr)
+      (\_ p -> sdlAddHintCallback_ namePtr p userdata)
+    let cb = castCallback raw :: SDLCallback SDLHintCallback
+    if registered then pure (Just cb) else releaseCallback cb >> pure Nothing
 
--- | Remove a function watching a particular hint.
-sdlRemoveHintCallback :: String -> (Ptr () -> String -> String -> String -> IO ()) -> Ptr () -> IO ()
-sdlRemoveHintCallback name callback userdata =
-  withCString name $ \namePtr -> do
-    callbackPtr <- mkHintCallback $ \ud ptrName oldVal newVal -> do
-      nameStr <- peekCString ptrName
-      oldStr <- peekCStringOrEmpty oldVal
-      newStr <- peekCStringOrEmpty newVal
-      callback ud nameStr oldStr newStr  -- Pass all four arguments
-    sdlRemoveHintCallback_ namePtr callbackPtr userdata
+-- | Remove a watch added with 'sdlAddHintCallback' (SDL_RemoveHintCallback) and free it.
+--
+-- Once this returns the callback does not run again; SDL_RemoveHintCallback waits for a
+-- change being notified on another thread to finish first.
+sdlRemoveHintCallback :: SDLCallback SDLHintCallback -> IO ()
+sdlRemoveHintCallback cb = do
+  let raw = castCallback cb :: SDLCallback (Ptr () -> CString -> CString -> CString -> IO ())
+  withCString (fromMaybe "" (cbTag cb)) $ \namePtr ->
+    sdlRemoveHintCallback_ namePtr (cbPtr raw) (cbUser raw)
+  releaseCallback cb
 
 -- Hint Names
 

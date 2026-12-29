@@ -35,6 +35,10 @@ module SDL3.Dialog
   , sdlShowOpenFolderDialog
   , sdlShowFileDialogWithProperties
 
+    -- * Filters
+  , newDialogFilters
+  , freeDialogFilters
+
     -- * Property Constants
   , sdlPropFileDialogFiltersPointer
   , sdlPropFileDialogNfiltersNumber
@@ -46,13 +50,23 @@ module SDL3.Dialog
   , sdlPropFileDialogCancelString
   ) where
 
+import Control.Monad (forM_, zipWithM_)
+import Data.IORef
 import Foreign
 import Foreign.C.Types
 import Foreign.C.String
+import Foreign.Marshal.Array (mallocArray, pokeArray)
 import SDL3.Video (SDLWindow(..)) -- Import the newtype
 import SDL3.Properties (SDLPropertiesID)
+import SDL3.Callback (SDLCallback)
+import SDL3.Callback.Internal
 
--- | File filter entry for dialog windows
+-- | File filter entry for dialog windows.
+--
+-- Build a filter list for SDL with 'newDialogFilters' rather than @with@ or
+-- @withArrayLen@: SDL requires the list to stay valid until the dialog's callback has
+-- run, which is long after the call that shows the dialog returns, and the 'poke' of the
+-- 'Storable' instance cannot know when to free the copies it makes.
 data SDLDialogFileFilter = SDLDialogFileFilter
   { filterName    :: String  -- ^ User-readable label for the filter
   , filterPattern :: String  -- ^ Semicolon-separated list of extensions
@@ -107,27 +121,74 @@ foreign import ccall safe "SDL_ShowOpenFileDialog"
     CBool ->                            -- ^ allow_many
     IO ()
 
--- | Haskell wrapper for showing an open file dialog
+-- | Allocate a filter list for a file dialog.
+--
+-- SDL requires the list to stay valid until the dialog's callback has run; free it then
+-- with 'freeDialogFilters'. The list may be empty.
+newDialogFilters :: [SDLDialogFileFilter] -> IO (Ptr SDLDialogFileFilter, CInt)
+newDialogFilters filters = do
+  let n = length filters
+  arr <- mallocArray n
+  zipWithM_ (pokeFilter arr) [0 ..] filters
+  pure (arr, fromIntegral n)
+  where
+    pokeFilter arr i (SDLDialogFileFilter name pattern_) = do
+      cname <- newCString name
+      cpattern <- newCString pattern_
+      #{poke SDL_DialogFileFilter, name} (arr `advancePtr` i) cname
+      #{poke SDL_DialogFileFilter, pattern} (arr `advancePtr` i) cpattern
+
+-- | Free a filter list allocated with 'newDialogFilters'.
+freeDialogFilters :: Ptr SDLDialogFileFilter -> CInt -> IO ()
+freeDialogFilters arr nfilters = do
+  forM_ [0 .. fromIntegral nfilters - 1 :: Int] $ \i -> do
+    let p = arr `advancePtr` i
+    namePtr <- #{peek SDL_DialogFileFilter, name} p
+    patternPtr <- #{peek SDL_DialogFileFilter, pattern} p
+    free namePtr
+    free patternPtr
+  free arr
+
+-- | Wrap a dialog callback: SDL calls it once. Filters given here are freed right after the
+-- user's callback returns, and the callback itself is released.
+dialogCallback :: Maybe (Ptr SDLDialogFileFilter, CInt) -> SDLDialogFileCallback
+               -> IO (SDLCallback SDLDialogFileCallback)
+dialogCallback filters user = do
+  self <- newIORef nullFunPtr
+  fst <$> withNewCallback Nothing nullPtr
+    (\slot -> do
+        p <- mkDialogFileCallback $ \ud filelist index -> do
+          fun <- readIORef self
+          retireCallback (SDLCallback fun slot Nothing nullPtr)   -- one-shot
+          runCallback slot "file dialog" (pure ()) (user ud filelist index)
+          mapM_ (uncurry freeDialogFilters) filters
+        writeIORef self (castFunPtr p)
+        pure p)
+    (\_ _ -> pure ())
+
+foreign import ccall "wrapper"
+  mkDialogFileCallback :: SDLDialogFileCallback -> IO (FunPtr SDLDialogFileCallback)
+
+-- | Show an open file dialog (SDL_ShowOpenFileDialog).
+--
+-- The call returns at once; the callback runs later, once, with the files chosen (a null
+-- list if the dialog was cancelled or failed). The filters are copied and kept alive until
+-- then, as SDL requires. The callback is released by the library; if it throws, the
+-- exception is logged.
 sdlShowOpenFileDialog ::
-    FunPtr SDLDialogFileCallback ->     -- ^ callback FunPtr
-    Ptr () ->                           -- ^ userdata
-    Maybe SDLWindow ->                  -- ^ Optional window
-    Ptr SDLDialogFileFilter ->          -- ^ filters pointer (usually from withArrayLen)
-    Int ->                              -- ^ nfilters
-    Maybe String ->                     -- ^ Optional default location
-    Bool ->                             -- ^ allow_many
+    SDLDialogFileCallback ->        -- ^ callback
+    Ptr () ->                       -- ^ userdata
+    Maybe SDLWindow ->              -- ^ Optional window
+    [SDLDialogFileFilter] ->        -- ^ filters
+    Maybe String ->                 -- ^ Optional default location
+    Bool ->                         -- ^ allow_many
     IO ()
-sdlShowOpenFileDialog callback userdata mWindow filtersPtr nfilters mDefaultLoc allowMany =
-  let windowPtr = maybe nullPtr (\(SDLWindow p) -> p) mWindow -- Unpack Maybe SDLWindow
-  in maybeWith withCString mDefaultLoc $ \cDefaultLoc -> -- Handle Maybe String
-       c_sdlShowOpenFileDialog
-         callback
-         userdata
-         windowPtr -- Pass the raw Ptr SDL_Window
-         filtersPtr
-         (fromIntegral nfilters)
-         cDefaultLoc
-         (fromBool allowMany) -- Convert Bool to CBool
+sdlShowOpenFileDialog callback userdata mWindow filters mDefaultLoc allowMany = do
+  (filterPtr, nfilters) <- newDialogFilters filters
+  cb <- dialogCallback (Just (filterPtr, nfilters)) callback
+  let windowPtr = maybe nullPtr (\(SDLWindow p) -> p) mWindow
+  maybeWith withCString mDefaultLoc $ \cDefaultLoc ->
+    c_sdlShowOpenFileDialog (cbPtr cb) userdata windowPtr filterPtr nfilters cDefaultLoc (fromBool allowMany)
 
 -- | FFI import for SDL_ShowSaveFileDialog
 foreign import ccall safe "SDL_ShowSaveFileDialog"
@@ -140,25 +201,20 @@ foreign import ccall safe "SDL_ShowSaveFileDialog"
     CString ->                          -- ^ default_location
     IO ()
 
--- | Haskell wrapper for showing a save file dialog
+-- | Show a save file dialog (SDL_ShowSaveFileDialog). Behaves like 'sdlShowOpenFileDialog'.
 sdlShowSaveFileDialog ::
-    FunPtr SDLDialogFileCallback ->     -- ^ callback FunPtr
-    Ptr () ->                           -- ^ userdata
-    Maybe SDLWindow ->                  -- ^ Optional window
-    Ptr SDLDialogFileFilter ->          -- ^ filters pointer (usually from withArrayLen)
-    Int ->                              -- ^ nfilters
-    Maybe String ->                     -- ^ Optional default location
+    SDLDialogFileCallback ->
+    Ptr () ->
+    Maybe SDLWindow ->
+    [SDLDialogFileFilter] ->
+    Maybe String ->
     IO ()
-sdlShowSaveFileDialog callback userdata mWindow filtersPtr nfilters mDefaultLoc =
-  let windowPtr = maybe nullPtr (\(SDLWindow p) -> p) mWindow -- Unpack Maybe SDLWindow
-  in maybeWith withCString mDefaultLoc $ \cDefaultLoc -> -- Handle Maybe String
-       c_sdlShowSaveFileDialog
-         callback
-         userdata
-         windowPtr -- Pass the raw Ptr SDL_Window
-         filtersPtr
-         (fromIntegral nfilters)
-         cDefaultLoc
+sdlShowSaveFileDialog callback userdata mWindow filters mDefaultLoc = do
+  (filterPtr, nfilters) <- newDialogFilters filters
+  cb <- dialogCallback (Just (filterPtr, nfilters)) callback
+  let windowPtr = maybe nullPtr (\(SDLWindow p) -> p) mWindow
+  maybeWith withCString mDefaultLoc $ \cDefaultLoc ->
+    c_sdlShowSaveFileDialog (cbPtr cb) userdata windowPtr filterPtr nfilters cDefaultLoc
 
 -- | FFI import for SDL_ShowOpenFolderDialog
 foreign import ccall safe "SDL_ShowOpenFolderDialog"
@@ -170,23 +226,20 @@ foreign import ccall safe "SDL_ShowOpenFolderDialog"
     CBool ->                            -- ^ allow_many (Added based on example, check SDL header)
     IO ()
 
--- | Haskell wrapper for showing an open folder dialog
+-- | Show a folder selection dialog (SDL_ShowOpenFolderDialog). Behaves like
+-- 'sdlShowOpenFileDialog', without filters.
 sdlShowOpenFolderDialog ::
-    FunPtr SDLDialogFileCallback ->     -- ^ callback FunPtr
-    Ptr () ->                           -- ^ userdata
-    Maybe SDLWindow ->                  -- ^ Optional window
-    Maybe String ->                     -- ^ Optional default location
-    Bool ->                             -- ^ allow_many
+    SDLDialogFileCallback ->
+    Ptr () ->
+    Maybe SDLWindow ->
+    Maybe String ->
+    Bool ->
     IO ()
-sdlShowOpenFolderDialog callback userdata mWindow mDefaultLoc allowMany =
-  let windowPtr = maybe nullPtr (\(SDLWindow p) -> p) mWindow -- Unpack Maybe SDLWindow
-  in maybeWith withCString mDefaultLoc $ \cDefaultLoc -> -- Handle Maybe String
-       c_sdlShowOpenFolderDialog
-         callback
-         userdata
-         windowPtr -- Pass the raw Ptr SDL_Window
-         cDefaultLoc
-         (fromBool allowMany) -- Convert Bool to CBool
+sdlShowOpenFolderDialog callback userdata mWindow mDefaultLoc allowMany = do
+  cb <- dialogCallback Nothing callback
+  let windowPtr = maybe nullPtr (\(SDLWindow p) -> p) mWindow
+  maybeWith withCString mDefaultLoc $ \cDefaultLoc ->
+    c_sdlShowOpenFolderDialog (cbPtr cb) userdata windowPtr cDefaultLoc (fromBool allowMany)
 
 -- | FFI import for SDL_ShowFileDialogWithProperties
 foreign import ccall safe "SDL_ShowFileDialogWithProperties"
@@ -197,17 +250,22 @@ foreign import ccall safe "SDL_ShowFileDialogWithProperties"
     SDLPropertiesID ->                  -- ^ props
     IO ()
 
--- | Haskell wrapper for showing a file dialog using properties
+-- | Show a file dialog using properties (SDL_ShowFileDialogWithProperties).
+--
+-- Filters set through 'sdlPropFileDialogFiltersPointer' are the caller's responsibility:
+-- allocate them with 'newDialogFilters' and free them in the callback. The callback is
+-- released by the library; if it throws, the exception is logged.
 sdlShowFileDialogWithProperties ::
     SDLFileDialogType ->                -- ^ Dialog type
-    FunPtr SDLDialogFileCallback ->     -- ^ callback FunPtr
+    SDLDialogFileCallback ->            -- ^ callback
     Ptr () ->                           -- ^ userdata
     SDLPropertiesID ->                  -- ^ Properties ID
     IO ()
-sdlShowFileDialogWithProperties dialogType callback userdata props =
+sdlShowFileDialogWithProperties dialogType callback userdata props = do
+  cb <- dialogCallback Nothing callback
   c_sdlShowFileDialogWithProperties
     (fromIntegral $ fromEnum dialogType) -- Convert SDLFileDialogType to CInt
-    callback
+    (cbPtr cb)
     userdata
     props
 

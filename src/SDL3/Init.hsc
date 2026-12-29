@@ -65,8 +65,12 @@ module SDL3.Init
 #include <SDL3/SDL_init.h>
 
 import Prelude hiding (init)
+import Control.Monad (when)
+import Data.IORef
 import Foreign
 import Foreign.C
+import SDL3.Callback.Internal
+import SDL3.Timer (sdlFlushRetiredTimers)
 
 -- | Flags for SDL initialization
 type SDLInitFlags = Word32
@@ -167,7 +171,10 @@ sdlInitSubSystem :: [SDLInitFlags] -> IO Bool
 sdlInitSubSystem flags = sdlInitSubSystem_ (foldr (.|.) 0 flags)
 
 -- | Shut down specific SDL subsystems.
-foreign import ccall unsafe "SDL_QuitSubSystem" sdlQuitSubSystem_ :: Word32 -> IO ()
+--
+-- Safe: SDL joins the threads of the subsystems it stops, and those may be calling back
+-- into Haskell at the time.
+foreign import ccall safe "SDL_QuitSubSystem" sdlQuitSubSystem_ :: Word32 -> IO ()
 
 -- | Shut down specific SDL subsystems.
 sdlQuitSubSystem :: [SDLInitFlags] -> IO ()
@@ -185,11 +192,16 @@ sdlWasInit flags = do
     [SDL_INIT_AUDIO, SDL_INIT_VIDEO, SDL_INIT_JOYSTICK, SDL_INIT_HAPTIC, SDL_INIT_GAMEPAD, SDL_INIT_EVENTS, SDL_INIT_SENSOR, SDL_INIT_CAMERA]
 
 -- | Clean up all initialized subsystems.
-foreign import ccall unsafe "SDL_Quit" sdlQuit_ :: IO ()
+--
+-- Safe: SDL joins its threads, which may be calling back into Haskell at the time.
+foreign import ccall safe "SDL_Quit" sdlQuit_ :: IO ()
 
 -- | Clean up all initialized subsystems.
+--
+-- The callbacks of removed timers are freed first, so that SDL's timer thread has nothing
+-- left to do when it is stopped.
 sdlQuit :: IO ()
-sdlQuit = sdlQuit_
+sdlQuit = sdlFlushRetiredTimers >> sdlQuit_
 
 -- | Return whether this is the main thread.
 foreign import ccall unsafe "SDL_IsMainThread" sdlIsMainThread_ :: IO Bool
@@ -208,13 +220,30 @@ foreign import ccall "wrapper"
 -- | Call a function on the main thread during event processing.
 foreign import ccall safe "SDL_RunOnMainThread" sdlRunOnMainThread_ :: FunPtr MainThreadCallback -> Ptr () -> Bool -> IO Bool
 
--- | Call a function on the main thread during event processing.
+-- | Call a function on the main thread during event processing (SDL_RunOnMainThread).
+--
+-- With @waitComplete@ the call returns once the callback has run; without it, the callback
+-- runs later, when the main thread processes events. The library releases the callback
+-- itself either way. If the callback throws, the exception is logged.
 sdlRunOnMainThread :: MainThreadCallback -> Ptr () -> Bool -> IO Bool
 sdlRunOnMainThread callback userdata waitComplete = do
-  callbackPtr <- makeMainThreadCallback callback
-  sdlRunOnMainThread_ callbackPtr userdata waitComplete
-  -- Note: In a real implementation, we would need to free the callback pointer
-  -- This is a simplification
+  self <- newIORef nullFunPtr
+  retireOnEntry <- newIORef (not waitComplete)
+  (cb, ok) <- withNewCallback Nothing userdata
+    (\slot -> do
+        p <- makeMainThreadCallback $ \ud -> do
+          now <- readIORef retireOnEntry
+          when now $ do                 -- nobody waits for us: release as we are entered
+            fun <- readIORef self
+            retireCallback (SDLCallback fun slot Nothing nullPtr)
+          runCallback slot "SDL main thread" (pure ()) (callback ud)
+        writeIORef self (castFunPtr p)
+        pure p)
+    (\_ p -> sdlRunOnMainThread_ p userdata waitComplete)
+  if ok && waitComplete
+    then releaseCallback cb             -- SDL returned only after the callback returned
+    else writeIORef retireOnEntry True   -- it may still run, or never will
+  pure ok
 
 -- | Specify basic metadata about your app.
 foreign import ccall unsafe "SDL_SetAppMetadata" sdlSetAppMetadata_ :: CString -> CString -> CString -> IO Bool

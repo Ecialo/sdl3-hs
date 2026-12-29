@@ -15,8 +15,12 @@ main = do
       callback _ timerID interval = do
         sdlLog $ "Timer " ++ show timerID ++ " fired after " ++ show interval ++ " ms"
         return 0 -- Stop the timer after one run
-  timerID <- sdlAddTimer 500 callback nullPtr
-  when (timerID /= 0) $ do
-    sdlLog $ "Timer added with ID: " ++ show timerID
-    sdlDelay 1000 -- Wait to see the timer fire
-    sdlRemoveTimer timerID >>= print
+  added <- sdlAddTimer 500 callback nullPtr
+  case added of
+    Nothing -> sdlLog "Could not add the timer"
+    Just timer -> do
+      sdlLog $ "Timer added: " ++ show timer
+      sdlDelay 1000 -- Wait to see the timer fire
+      -- The callback stopped the timer itself, so SDL no longer knows it.
+      sdlRemoveTimer timer >>= \removed -> sdlLog $ "sdlRemoveTimer: " ++ show removed
+      sdlQuit

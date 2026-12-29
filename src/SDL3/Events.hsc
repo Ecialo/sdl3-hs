@@ -147,6 +147,7 @@ module SDL3.Events
   , sdlWaitEventTimeout
   , sdlPushEvent
   , sdlSetEventFilter
+  , sdlClearEventFilter
   , sdlGetEventFilter
   , sdlAddEventWatch
   , sdlRemoveEventWatch
@@ -162,7 +163,7 @@ module SDL3.Events
 import Foreign (fromBool, toBool, FunPtr, with)
 import Foreign.C.Types (CInt(..), CBool(..))
 import Foreign.C.String (CString, peekCString)
-import Foreign.Ptr (Ptr, nullPtr, castPtr)
+import Foreign.Ptr (Ptr, nullPtr, nullFunPtr, castPtr)
 import Foreign.Marshal.Alloc (alloca, allocaBytes)
 import Foreign.Marshal.Array (withArray)
 import Foreign.Storable (Storable(..), peek)
@@ -177,6 +178,10 @@ import SDL3.Pen (SDLPenID)
 import SDL3.Keyboard (SDLKeyboardID)
 import SDL3.Scancode (SDLScancode)
 import SDL3.Keycode (SDLKeycode, SDLKeymod)
+import Control.Exception (bracket)
+import System.IO.Unsafe (unsafePerformIO)
+import SDL3.Callback (SDLCallback)
+import SDL3.Callback.Internal
 
 -- | Event types as defined in SDL_EventType, represented as Word32 values
 type SDLEventType = Word32
@@ -628,10 +633,32 @@ sdlPushEvent event = with event $ \ptr -> toBool <$> sdlPushEventRaw ptr
 foreign import ccall "SDL_SetEventFilter"
   sdlSetEventFilterRaw :: FunPtr SDLEventFilter -> Ptr () -> IO ()
 
-sdlSetEventFilter :: SDLEventFilter -> Ptr () -> IO ()
+-- The one installed event filter, so that replacing or clearing it can release the old one.
+{-# NOINLINE eventFilterCell #-}
+eventFilterCell :: CallbackCell (SDLCallback SDLEventFilter)
+eventFilterCell = unsafePerformIO newCallbackCell
+
+-- | Set a callback that sees every event (SDL_SetEventFilter).
+--
+-- There is one filter; installing a new one releases the previous one, as does
+-- 'sdlClearEventFilter'. If the callback throws, the exception is logged and the event
+-- is let through.
+sdlSetEventFilter :: SDLEventFilter -> Ptr () -> IO (SDLCallback SDLEventFilter)
 sdlSetEventFilter filt userdata = do
-  filtPtr <- wrapEventFilter filt
-  sdlSetEventFilterRaw filtPtr userdata
+  (cb, ()) <- withNewCallback Nothing userdata
+    (\slot -> wrapEventFilter (\ud ev -> runCallback slot "SDL event filter" (pure True) (filt ud ev)))
+    (\_ p -> sdlSetEventFilterRaw p userdata)
+  -- SDL_SetEventFilter takes the queue lock that dispatch holds across the filter call:
+  -- once it returns, the previous filter is not running and cannot be entered again.
+  _ <- replaceCallback eventFilterCell (Just cb) (\_ -> pure ())
+  pure cb
+
+-- | Remove the event filter installed by 'sdlSetEventFilter'.
+sdlClearEventFilter :: IO ()
+sdlClearEventFilter = do
+  sdlSetEventFilterRaw nullFunPtr nullPtr
+  old <- takeCallbackCell eventFilterCell
+  mapM_ releaseCallback old
 
 foreign import ccall "dynamic"
   mkEventFilter :: FunPtr SDLEventFilter -> SDLEventFilter
@@ -651,26 +678,41 @@ sdlGetEventFilter = alloca $ \filterPtr -> alloca $ \userdataPtr -> do
 foreign import ccall "SDL_AddEventWatch"
   sdlAddEventWatchRaw :: FunPtr SDLEventFilter -> Ptr () -> IO CBool
 
-sdlAddEventWatch :: SDLEventFilter -> Ptr () -> IO Bool
+-- | Add a callback to trigger each time an event is added (SDL_AddEventWatch).
+--
+-- Keep the returned handle and pass it to 'sdlRemoveEventWatch'. Returns 'Nothing' if SDL
+-- refused the watch. If the callback throws, the exception is logged.
+sdlAddEventWatch :: SDLEventFilter -> Ptr () -> IO (Maybe (SDLCallback SDLEventFilter))
 sdlAddEventWatch filt userdata = do
-  filterPtr <- wrapEventFilter filt
-  toBool <$> sdlAddEventWatchRaw filterPtr userdata
+  (cb, registered) <- withNewCallback Nothing userdata
+    (\slot -> wrapEventFilter (\ud ev -> runCallback slot "SDL event watch" (pure True) (filt ud ev)))
+    (\_ p -> sdlAddEventWatchRaw p userdata)
+  if toBool registered then pure (Just cb) else releaseCallback cb >> pure Nothing
 
 foreign import ccall "SDL_RemoveEventWatch"
   sdlRemoveEventWatchRaw :: FunPtr SDLEventFilter -> Ptr () -> IO ()
 
-sdlRemoveEventWatch :: SDLEventFilter -> Ptr () -> IO ()
-sdlRemoveEventWatch filt userdata = do
-  filterPtr <- wrapEventFilter filt
-  sdlRemoveEventWatchRaw filterPtr userdata
+-- | Remove a watch added with 'sdlAddEventWatch' (SDL_RemoveEventWatch) and free it.
+--
+-- Once this returns the callback does not run again, even for an event being added right
+-- now: SDL_RemoveEventWatch waits for that dispatch to finish.
+sdlRemoveEventWatch :: SDLCallback SDLEventFilter -> IO ()
+sdlRemoveEventWatch cb = do
+  sdlRemoveEventWatchRaw (cbPtr cb) (cbUser cb)
+  releaseCallback cb
 
 foreign import ccall "SDL_FilterEvents"
   sdlFilterEventsRaw :: FunPtr SDLEventFilter -> Ptr () -> IO ()
 
+-- | Run a filter over the events currently in the queue, removing those it rejects
+-- (SDL_FilterEvents).
+--
+-- The filter only lives for this call. Unlike the callbacks above, an exception it throws
+-- is not logged but propagates out of 'sdlFilterEvents' (after SDL has finished the queue).
 sdlFilterEvents :: SDLEventFilter -> Ptr () -> IO ()
-sdlFilterEvents filt userdata = do
-  filterPtr <- wrapEventFilter filt
-  sdlFilterEventsRaw filterPtr userdata
+sdlFilterEvents filt userdata =
+  bracket (newCallback Nothing userdata (\_ -> wrapEventFilter (\ud ev -> filt ud ev)))
+          freeCallback $ \cb -> sdlFilterEventsRaw (cbPtr cb) userdata
 
 foreign import ccall "SDL_SetEventEnabled"
   sdlSetEventEnabledRaw :: Word32 -> CBool -> IO ()

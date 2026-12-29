@@ -110,6 +110,10 @@ import Foreign.C.String
 
 import SDL3.Surface (SDLSurface)
 import SDL3.Video (SDLWindow(..))
+import Control.Monad (when)
+import System.IO.Unsafe (unsafePerformIO)
+import SDL3.Callback (SDLCallback)
+import SDL3.Callback.Internal
 
 -- Opaque C struct types for FFI clarity
 data SDL_Cursor
@@ -315,6 +319,9 @@ sdlWarpMouseGlobal :: Float -> Float -> IO Bool
 sdlWarpMouseGlobal x y = toBool <$> c_sdlWarpMouseGlobal (realToFrac x) (realToFrac y)
 
 -- | Set a user-defined function by which to transform relative mouse inputs.
+--
+-- Installing a transform releases the one it replaces, as does 'Nothing'. The transform is
+-- applied while events are pumped. If the callback throws, the exception is logged.
 foreign import ccall "wrapper"
   wrapMouseMotionTransform :: SDLMouseMotionTransformCallback -> IO (FunPtr SDLMouseMotionTransformCallback)
 
@@ -322,11 +329,29 @@ foreign import ccall unsafe "SDL_SetRelativeMouseTransform"
   c_sdlSetRelativeMouseTransform :: FunPtr SDLMouseMotionTransformCallback -> Ptr () -> IO CBool
 
 sdlSetRelativeMouseTransform :: Maybe SDLMouseMotionTransformCallback -> Ptr () -> IO Bool
-sdlSetRelativeMouseTransform Nothing userdata =
-  toBool <$> c_sdlSetRelativeMouseTransform nullFunPtr userdata
+sdlSetRelativeMouseTransform Nothing userdata = do
+  ok <- toBool <$> c_sdlSetRelativeMouseTransform nullFunPtr userdata
+  when ok $ do
+    old <- takeCallbackCell mouseTransformCell
+    mapM_ retireCallback old
+  pure ok
 sdlSetRelativeMouseTransform (Just callback) userdata = do
-  callbackPtr <- wrapMouseMotionTransform callback
-  toBool <$> c_sdlSetRelativeMouseTransform callbackPtr userdata
+  (cb, registered) <- withNewCallback Nothing userdata
+    (\slot -> wrapMouseMotionTransform (\ud ts w m x y -> runCallback slot "relative mouse transform" (pure ()) (callback ud ts w m x y)))
+    (\_ p -> c_sdlSetRelativeMouseTransform p userdata)
+  if not (toBool registered)
+    then releaseCallback cb >> pure False
+    else do
+      -- SDL_SetRelativeMouseTransform does not synchronise with the thread pumping events,
+      -- which may be entering the transform being replaced: free that one after the next GC.
+      old <- swapCallbackCell mouseTransformCell (Just cb)
+      mapM_ retireCallback old
+      pure True
+
+-- The one installed transform; SDL has no getter for it.
+{-# NOINLINE mouseTransformCell #-}
+mouseTransformCell :: CallbackCell (SDLCallback SDLMouseMotionTransformCallback)
+mouseTransformCell = unsafePerformIO newCallbackCell
 
 -- * Relative Mouse Mode
 

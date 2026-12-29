@@ -76,3 +76,9 @@ void wrapper_SDL_CPUPauseInstruction(void) { SDL_CPUPauseInstruction(); }
 
 // Wrappers for macros in SDL_Assert
 void wrapper_SDL_TriggerBreakpoint(void) { SDL_TriggerBreakpoint(); }
+
+// Haskell-friendly wrapper for SDL_LogCritical: SDL's log functions are variadic, which the
+// FFI cannot call portably. Used to report exceptions escaping from Haskell callbacks.
+void wrapper_SDL_LogCallbackException(const char *msg) {
+    SDL_LogCritical(SDL_LOG_CATEGORY_APPLICATION, "%s", msg);
+}

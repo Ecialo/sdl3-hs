@@ -1,10 +1,11 @@
 module Main where
 
-import Control.Monad
+import Control.Monad (unless, when)
+import Data.IORef
 import Foreign.C.String (CString, peekCString)
 import Foreign.C.Types (CInt (..))
-import Foreign.Marshal.Array (peekArray0, withArrayLen)
-import Foreign.Ptr (FunPtr, Ptr, nullPtr)
+import Foreign.Marshal.Array (peekArray0)
+import Foreign.Ptr (Ptr, nullPtr)
 import SDL3
 import System.Exit (exitFailure, exitSuccess)
 
@@ -42,7 +43,9 @@ main = do
                 }
             ]
 
-      -- Create our callback function
+      -- Four dialogs are shown below; the program ends once all of them have answered.
+      pending <- newIORef (4 :: Int)
+
       let dialogCallback :: Ptr () -> Ptr CString -> CInt -> IO ()
           dialogCallback _ filelist filterIndex = do
             if filelist == nullPtr
@@ -53,39 +56,18 @@ main = do
                 fileNames <- mapM peekCString files
                 sdlLog $ "Selected files (filter index " ++ show filterIndex ++ "):"
                 mapM_ (sdlLog . ("  - " ++)) fileNames
+            modifyIORef' pending (subtract 1)
 
-      -- Convert callback to stable pointer for C
-      callbackPtr <- wrapDialogCallback dialogCallback
-
-      -- Show different types of dialogs
+      -- Show different types of dialogs. Each call returns at once; the filters are copied
+      -- and the callback is released by the library once it has run.
       sdlLog "\nShowing Open File Dialog..."
-      withFilters filters $ \filtersPtr nfilters ->
-        sdlShowOpenFileDialog
-          callbackPtr
-          nullPtr
-          (Just window)
-          filtersPtr
-          (fromIntegral nfilters)
-          Nothing
-          True
+      sdlShowOpenFileDialog dialogCallback nullPtr (Just window) filters Nothing True
 
       sdlLog "\nShowing Save File Dialog..."
-      withFilters filters $ \filtersPtr nfilters ->
-        sdlShowSaveFileDialog
-          callbackPtr
-          nullPtr
-          (Just window)
-          filtersPtr
-          (fromIntegral nfilters)
-          Nothing
+      sdlShowSaveFileDialog dialogCallback nullPtr (Just window) filters Nothing
 
       sdlLog "\nShowing Folder Dialog..."
-      sdlShowOpenFolderDialog
-        callbackPtr
-        nullPtr
-        (Just window)
-        Nothing
-        False
+      sdlShowOpenFolderDialog dialogCallback nullPtr (Just window) Nothing False
 
       -- Show a dialog with custom properties
       sdlLog "\nShowing Custom Dialog..."
@@ -96,41 +78,19 @@ main = do
       _ <- sdlSetStringProperty props sdlPropFileDialogAcceptString "Choose"
       _ <- sdlSetStringProperty props sdlPropFileDialogCancelString "Never Mind"
 
-      sdlShowFileDialogWithProperties
-        SDL_FILEDIALOG_OPENFILE
-        callbackPtr
-        nullPtr
-        props
+      sdlShowFileDialogWithProperties SDL_FILEDIALOG_OPENFILE dialogCallback nullPtr props
 
-      -- -- Event loop to keep program alive
-      -- let eventLoop = do
-      --       sdlPumpEvents  -- Process events
-      --       threadDelay 100000  -- Small delay to prevent CPU spinning
-      --       -- You might want to add a way to exit the loop
-      --       -- For example, checking for a quit event or after all dialogs are done
-      --       eventLoop
+      -- Wait for the dialogs (at most 30 seconds), pumping events as dialogs need that
+      let waitForDialogs 0 = sdlLog "Timed out waiting for the dialogs"
+          waitForDialogs n = do
+            left <- readIORef pending
+            when (left > 0) $ do
+              _ <- sdlPollEvent
+              sdlDelay 100
+              waitForDialogs (n - 1 :: Int)
+      waitForDialogs 300
 
-      -- -- Run the event loop
-      -- sdlLog "Running event loop... (Press Ctrl+C to exit)"
-      -- eventLoop `finally` do
-      --   -- Cleanup
       sdlDestroyProperties props
       sdlDestroyWindow window
       sdlQuit
       exitSuccess
-
--- Helper function to manage filter array lifecycle
-withFilters ::
-  [SDLDialogFileFilter] ->
-  (Ptr SDLDialogFileFilter -> CInt -> IO a) ->
-  IO a
-withFilters filters action =
-  withArrayLen filters $ \len filtersPtr ->
-    action filtersPtr (fromIntegral len)
-
--- | Type for the dialog callback function
-type DialogCallback = Ptr () -> Ptr CString -> CInt -> IO ()
-
--- | Foreign wrapper for the callback
-foreign import ccall "wrapper"
-  wrapDialogCallback :: DialogCallback -> IO (FunPtr DialogCallback)
