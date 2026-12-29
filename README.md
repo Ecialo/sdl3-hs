@@ -121,9 +121,18 @@ exception from those reaches the caller.
 
 ## Tests
 
-`cabal test` runs the `callback-lifecycle` suite: it checks that registered
-callbacks are released, that removal removes, and that exceptions stay
-contained. It needs no display.
+`cabal test` runs three suites. None needs a display.
+
+- `callback-lifecycle`: registered callbacks are released, removal removes, and
+  an exception in a callback stays contained.
+- `ffi-signatures`: every `foreign import ccall` in `src/` is cast to its Haskell
+  signature in front of clang, and the prototype clang reports is compared with
+  it, argument by argument. Needs clang and the SDL headers, not the library.
+- `struct-marshalling`: the structs the bindings write out by hand read back
+  through the C layout as they were written, over dirty memory where that
+  matters: GPU create infos, haptic effects, gamepad bindings, atomics, GUIDs and
+  the window queries. Needs SDL; a virtual gamepad and the dummy video driver
+  stand in for hardware.
 
 ## Build Flags
 

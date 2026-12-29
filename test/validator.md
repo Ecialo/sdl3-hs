@@ -262,6 +262,30 @@ Some differences between C headers and Haskell bindings are intentional:
 2. **Function Pointers**: Complex function pointer declarations may not parse correctly
 3. **Comments**: Functions in comments are ignored (as intended)
 
+## Signature check: the `ffi-signatures` test
+
+The binding checker compares names: a function counts as bound when an import
+with its C name exists. It does not read types, so a binding whose signature
+disagrees with its prototype passes. `cabal test ffi-signatures` closes that gap.
+
+The test reads every `foreign import ccall` in `src/`, casts the C function to
+the Haskell signature in front of clang, and compares the two as the compiler
+reports them, position by position: pointer, integer width and sign, float,
+bool, enum, struct by value, arity. A difference that changes which registers
+or bytes a call uses fails the test. Differences that keep the bits in place,
+such as a `bool` read as `CInt` or an enum passed as `int`, are counted and
+accepted.
+
+- Needs clang and the SDL headers, not the library. `CC` names the compiler;
+  the headers come from `pkg-config`, then `$SDL_CFLAGS`, then the vendored
+  `SDL3/` submodule.
+- `test/ffi-signatures-known.txt` lists known mismatches, one C name per line
+  with a reason. An unlisted mismatch fails the test; a listed name that
+  matches its prototype on the current platform is reported as a note, so a
+  mismatch that only some platforms show can stay listed. The file is empty.
+- `FFI_SIGNATURES_VERBOSE=1` prints the accepted differences and the imports
+  skipped because they sit inside an `#if` block.
+
 ## Troubleshooting
 
 ### Build Issues
