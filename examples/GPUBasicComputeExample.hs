@@ -4,15 +4,13 @@
 
 module Main where
 
-import Control.Exception (bracket, bracketOnError, finally)
-import Control.Monad (unless, void, when)
+import Control.Exception (bracketOnError)
+import Control.Monad (unless, when)
 import Data.Bits ((.|.))
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Foreign.C.Types (CFloat)
 import Foreign.Storable (sizeOf)
 import GPUCommon
 import SDL3
-import System.Exit (exitFailure, exitSuccess)
 
 -- Vertex data (Triangle strip for a full-screen quad, UVs from 0,0 to 1,1)
 -- C example uses 6 vertices to form two triangles.
@@ -35,35 +33,17 @@ data AppResources = AppResources
   }
   deriving (Show)
 
--- main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-
-  maybeResult <- withContext "SDL3 Haskell GPU Compute Fill Texture" [] runAppGPU
-  case maybeResult of
-    Nothing -> do
-      sdlLog "Application initialization failed."
-      exitFailure
-    Just _ -> do
-      sdlLog "Application finished successfully."
-      exitSuccess
-
--- runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context@Context {} = do
-  sdlLog "Base context initialized."
-  bracket
-    (createResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just _resources -> do
-        -- Resources used directly in Draw now
-        sdlLog "Resources created successfully. Entering event loop."
-        eventLoopGPU context _resources -- Pass resources for Draw to access
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU Compute Fill Texture",
+        appWindowFlags = [],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = \_ _ _ -> return False,
+        appRelease = releaseResources
+      }
 
 -- createResources
 createResources :: Context -> IO (Maybe AppResources)
@@ -216,9 +196,8 @@ createDrawPipeline dev win vertShader fragShader = do
           }
   sdlCreateGPUGraphicsPipeline dev pipelineCI
 
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
   sdlLog "--> Releasing AppResources..."
   sdlReleaseGPUGraphicsPipeline contextDevice resDrawPipeline
   sdlReleaseGPUTexture contextDevice resTexture
@@ -226,72 +205,27 @@ releaseResources Context {..} (Just AppResources {..}) = do
   sdlReleaseGPUBuffer contextDevice resVertexBuffer
   sdlLog "<-- AppResources Released."
 
-eventLoopGPU :: Context -> AppResources -> IO ()
-eventLoopGPU context resources = do
-  sdlPumpEvents
-  shouldQuitRef <- newIORef False
-  processEventsGPU shouldQuitRef
-  shouldQuit <- readIORef shouldQuitRef
-  unless shouldQuit $ do
-    renderFrameGPU context resources
-    eventLoopGPU context resources
-
-processEventsGPU :: IORef Bool -> IO ()
-processEventsGPU shouldQuitRef = do
-  maybeEvent <- sdlPollEvent
-  case maybeEvent of
-    Nothing -> return ()
-    Just event -> do
-      quit <- handleEventGPU event
-      when quit $ writeIORef shouldQuitRef True
-      processEventsGPU shouldQuitRef
-
-handleEventGPU :: SDLEvent -> IO Bool
-handleEventGPU event = case event of
-  SDLEventQuit _ -> sdlLog "Quit event received." >> return True
-  SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ scancode _ _ _ down _) | down -> do
-    case scancode of
-      SDL_SCANCODE_Q -> return True
-      _ -> return False
-  _ -> return False
-
-renderFrameGPU :: Context -> AppResources -> IO ()
-renderFrameGPU Context {..} AppResources {..} = do
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer."
-    Just cmdbuf -> do
-      maybeSwapchain <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapchain of
-        Nothing -> do
-          sdlLog "Error: Failed to acquire swapchain texture."
-          void (sdlSubmitGPUCommandBuffer cmdbuf `finally` return ())
-        Just (swapchainTexture, _, _) -> do
-          let clearColor = SDLFColor 0.0 0.0 0.0 1.0 -- Black
-          let colorTargetInfo =
-                defaultColorTargetInfo
-                  { texture = swapchainTexture,
-                    loadOp = SDL_GPU_LOADOP_CLEAR,
-                    storeOp = SDL_GPU_STOREOP_STORE,
-                    clearColor = clearColor,
-                    targetCycle = False
-                  }
-          bracket
-            (sdlBeginGPURenderPass cmdbuf [colorTargetInfo] Nothing)
-            cleanupMaybeRenderPass
-            $ \case
-              Nothing -> sdlLog "Error: Failed to begin render pass."
-              Just renderPass -> do
-                sdlBindGPUGraphicsPipeline renderPass resDrawPipeline
-                let vbBinding = SDLGPUBufferBinding resVertexBuffer 0
-                sdlBindGPUVertexBuffers renderPass 0 [vbBinding]
-                let texSamplerBinding = SDLGPUTextureSamplerBinding resTexture resSampler
-                sdlBindGPUFragmentSamplers renderPass 0 [texSamplerBinding]
-                -- Draw 6 vertices, forming two triangles for the quad
-                sdlDrawGPUPrimitives renderPass 6 1 0 0
-
-          submitted <- sdlSubmitGPUCommandBuffer cmdbuf
-          unless submitted $ sdlLog "Error: Failed to submit render command buffer."
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context _ AppResources {..} =
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture _ _ -> do
+      let clearColor = SDLFColor 0.0 0.0 0.0 1.0 -- Black
+      let colorTargetInfo =
+            defaultColorTargetInfo
+              { texture = swapchainTexture,
+                loadOp = SDL_GPU_LOADOP_CLEAR,
+                storeOp = SDL_GPU_STOREOP_STORE,
+                clearColor = clearColor,
+                targetCycle = False
+              }
+      withRenderPass cmdbuf [colorTargetInfo] Nothing $ \renderPass -> do
+        sdlBindGPUGraphicsPipeline renderPass resDrawPipeline
+        let vbBinding = SDLGPUBufferBinding resVertexBuffer 0
+        sdlBindGPUVertexBuffers renderPass 0 [vbBinding]
+        let texSamplerBinding = SDLGPUTextureSamplerBinding resTexture resSampler
+        sdlBindGPUFragmentSamplers renderPass 0 [texSamplerBinding]
+        -- Draw 6 vertices, forming two triangles for the quad
+        sdlDrawGPUPrimitives renderPass 6 1 0 0
 
 defaultSamplerCreateInfoRepeat :: SDLGPUSamplerCreateInfo
 defaultSamplerCreateInfoRepeat =

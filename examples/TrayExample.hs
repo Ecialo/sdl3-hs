@@ -5,6 +5,7 @@ import Control.Monad (unless, when)
 import Data.IORef
 import Foreign.Ptr (nullPtr)
 import Foreign.Storable (peek)
+import ExampleCommon
 import SDL3
 import System.Exit (exitFailure, exitSuccess)
 
@@ -139,18 +140,3 @@ quitCallback :: IORef Bool -> SDLTrayCallback
 quitCallback quitFlag _ _ = do
   sdlLog "Quit menu entry clicked - quitting application!"
   writeIORef quitFlag True
-
--- Helper function to print subsystem names
-printSubsystem :: SDLInitFlags -> IO ()
-printSubsystem flag =
-  sdlLog $
-    "  - " ++ case flag of
-      SDL_INIT_AUDIO -> "Audio"
-      SDL_INIT_VIDEO -> "Video"
-      SDL_INIT_JOYSTICK -> "Joystick"
-      SDL_INIT_HAPTIC -> "Haptic"
-      SDL_INIT_GAMEPAD -> "Gamepad"
-      SDL_INIT_EVENTS -> "Events"
-      SDL_INIT_SENSOR -> "Sensor"
-      SDL_INIT_CAMERA -> "Camera"
-      _ -> "Unknown subsystem"

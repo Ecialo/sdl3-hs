@@ -22,9 +22,8 @@ module Main where
 
 -- Import common setup, Storable indirect draw commands
 
-import Control.Exception (bracket, finally)
-import Control.Monad (unless, void, when, (>=>))
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Control.Exception (bracket)
+import Control.Monad (unless, void, when)
 import Data.Maybe (isJust)
 import Data.Word (Word16, Word32)
 import Foreign.Marshal.Array (pokeArray)
@@ -32,7 +31,6 @@ import Foreign.Ptr (castPtr, plusPtr)
 import Foreign.Storable (poke, sizeOf)
 import GPUCommon
 import SDL3
-import System.Exit (exitFailure, exitSuccess)
 
 -- Vertex Data (10 vertices with PositionColor)
 vertexData :: [PositionColorVertex]
@@ -93,27 +91,16 @@ data AppResources = AppResources
 
 -- main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-  maybeResult <- withContext "SDL3 Haskell GPU Indirect Draw" [] runAppGPU
-  case maybeResult of
-    Nothing -> sdlLog "Application initialization failed." >> exitFailure
-    Just _ -> sdlLog "Application finished successfully." >> exitSuccess
-
--- runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context = do
-  sdlLog "Base context initialized."
-  bracket
-    (createResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created successfully."
-        eventLoopGPU context resources
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU Indirect Draw",
+        appWindowFlags = [],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = \_ _ _ -> return False,
+        appRelease = releaseResources
+      }
 
 -- createResources
 createResources :: Context -> IO (Maybe AppResources)
@@ -265,9 +252,8 @@ createDrawPipeline dev win vertShader fragShader = do
   sdlCreateGPUGraphicsPipeline dev pipelineCI
 
 -- releaseResources
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
   sdlLog "--> Releasing AppResources..."
   sdlReleaseGPUGraphicsPipeline contextDevice resPipeline
   sdlReleaseGPUBuffer contextDevice resVertexBuffer
@@ -275,57 +261,19 @@ releaseResources Context {..} (Just AppResources {..}) = do
   sdlReleaseGPUBuffer contextDevice resDrawBuffer
   sdlLog "<-- AppResources Released."
 
--- eventLoopGPU, processEventsGPU, handleEventGPU (Simplified, no UI interaction beyond quit)
-eventLoopGPU :: Context -> AppResources -> IO ()
-eventLoopGPU context resources = do
-  sdlPumpEvents
-  shouldQuitRef <- newIORef False
-  processEventsGPU shouldQuitRef
-  shouldQuit <- readIORef shouldQuitRef
-  unless shouldQuit $ renderFrameGPU context resources >> eventLoopGPU context resources
-
-processEventsGPU :: IORef Bool -> IO ()
-processEventsGPU sr = sdlPollEvent >>= maybe (pure ()) (handleEventGPU >=> \q -> when q (writeIORef sr True) >> processEventsGPU sr)
-
-handleEventGPU :: SDLEvent -> IO Bool
-handleEventGPU (SDLEventQuit _) = sdlLog "Quit." >> return True
-handleEventGPU (SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ sc _ _ _ d _)) | d && sc == SDL_SCANCODE_Q = return True
-handleEventGPU _ = return False
-
 -- renderFrameGPU
-renderFrameGPU :: Context -> AppResources -> IO ()
-renderFrameGPU Context {..} AppResources {..} = do
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer."
-    Just cmdbuf -> do
-      maybeSwapchain <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapchain of
-        Nothing -> void (sdlSubmitGPUCommandBuffer cmdbuf `finally` pure ())
-        Just (swapchainTexture, _, _) -> do
-          let colorTargetInfo =
-                defaultColorTargetInfo
-                  { texture = swapchainTexture,
-                    loadOp = SDL_GPU_LOADOP_CLEAR,
-                    storeOp = SDL_GPU_STOREOP_STORE,
-                    clearColor = SDLFColor 0 0 0 1
-                  }
-          bracket
-            (sdlBeginGPURenderPass cmdbuf [colorTargetInfo] Nothing)
-            cleanupMaybeRenderPass
-            $ \case
-              Nothing -> sdlLog "Error: Failed to begin render pass."
-              Just renderPass -> do
-                sdlBindGPUGraphicsPipeline renderPass resPipeline
-                sdlBindGPUVertexBuffers renderPass 0 [SDLGPUBufferBinding resVertexBuffer 0]
-                sdlBindGPUIndexBuffer renderPass (SDLGPUBufferBinding resIndexBuffer 0) SDL_GPU_INDEXELEMENTSIZE_16BIT
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context@Context {} _ AppResources {..} =
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture _ _ -> do
+      withRenderPass cmdbuf [clearColorTarget swapchainTexture (SDLFColor 0 0 0 1)] Nothing $ \renderPass -> do
+        sdlBindGPUGraphicsPipeline renderPass resPipeline
+        sdlBindGPUVertexBuffers renderPass 0 [SDLGPUBufferBinding resVertexBuffer 0]
+        sdlBindGPUIndexBuffer renderPass (SDLGPUBufferBinding resIndexBuffer 0) SDL_GPU_INDEXELEMENTSIZE_16BIT
 
-                -- Indirect Indexed Draw
-                sdlDrawGPUIndexedPrimitivesIndirect renderPass resDrawBuffer 0 1
+        -- Indirect Indexed Draw
+        sdlDrawGPUIndexedPrimitivesIndirect renderPass resDrawBuffer 0 1
 
-                -- Indirect Non-Indexed Draws
-                let indexedCmdSize = fromIntegral (sizeOf indexedDrawCmd) :: Word32
-                sdlDrawGPUPrimitivesIndirect renderPass resDrawBuffer indexedCmdSize 2
-
-          submitted <- sdlSubmitGPUCommandBuffer cmdbuf
-          unless submitted $ sdlGetError >>= sdlLog . ("Submit failed: " ++)
+        -- Indirect Non-Indexed Draws
+        let indexedCmdSize = fromIntegral (sizeOf indexedDrawCmd) :: Word32
+        sdlDrawGPUPrimitivesIndirect renderPass resDrawBuffer indexedCmdSize 2

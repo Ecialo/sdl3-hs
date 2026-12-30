@@ -71,6 +71,31 @@ Run a specific example:
 cabal run -fexamples init
 ```
 
+### Writing a GPU example
+
+A GPU example is a `GPUApp` record plus the four functions it names; `runGPUApp`
+does everything around them (SDL, the device, the window, the event loop, the
+frame clock, quitting on the window close or the Q key):
+
+```haskell
+import GPUCommon
+import SDL3
+
+main :: IO ()
+main = runGPUApp GPUApp
+  { appTitle = "My example", appWindowFlags = []
+  , appCreate = createResources   -- Context -> IO (Maybe state)
+  , appRender = renderFrame       -- Context -> Frame -> state -> IO ()
+  , appHandleEvent = handleEvent  -- Context -> SDLEvent -> state -> IO Bool; True = quit
+  , appRelease = releaseResources -- Context -> state -> IO ()
+  }
+```
+
+Inside `renderFrame`, `withCommandBuffer`, `withSwapchainTexture` and
+`withRenderPass` acquire and release the command buffer, the swapchain texture
+and the pass, so the example only records its draw calls. `examples/GPUClearExample.hs`
+is the smallest one; `examples/GPURawTriangleExample.hs` adds state and keys.
+
 ## Threading
 
 Build your application with `-threaded`. SDL invokes Haskell callbacks from

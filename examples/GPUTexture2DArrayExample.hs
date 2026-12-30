@@ -17,8 +17,7 @@
 module Main where
 
 import Control.Exception (bracket)
-import Control.Monad (unless, void, when)
-import Data.Bits ((.|.))
+import Control.Monad (when)
 import Data.Maybe (isJust)
 import Data.Word (Word16, Word32)
 import Foreign.Marshal.Array (pokeArray)
@@ -27,7 +26,6 @@ import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peek)
 import GPUCommon
 import SDL3
-import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 
 -- | Application resources
@@ -40,29 +38,17 @@ data AppResources = AppResources
   }
   deriving (Show)
 
--- | main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-  maybeResult <- withContext "SDL3 Haskell GPU Texture2DArray" [] runAppGPU
-  case maybeResult of
-    Nothing -> sdlLog "Application initialization failed." >> exitFailure
-    Just _ -> sdlLog "Application finished successfully." >> exitSuccess
-
--- | runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context@Context {..} = do
-  sdlLog "Base context initialized."
-  bracket
-    (createResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created successfully."
-        eventLoopGPU context resources
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU Texture2DArray",
+        appWindowFlags = [],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = \_ _ _ -> return False,
+        appRelease = releaseResources
+      }
 
 -- | createResources
 createResources :: Context -> IO (Maybe AppResources)
@@ -133,7 +119,7 @@ createResources Context {..} = do
           case (maybeSurf1, maybeSurf2) of
             (Just surfPtr1, Just surfPtr2) -> do
               surf1 <- peek surfPtr1
-              surf2 <- peek surfPtr2
+              _surf2 <- peek surfPtr2
               let w = surfaceW surf1
                   h = surfaceH surf1
 
@@ -321,9 +307,8 @@ uploadData device vb ib tex surfPtr1 surfPtr2 w h = do
     _ -> return False
 
 -- | releaseResources
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
   sdlLog "--> Releasing AppResources..."
   sdlReleaseGPUGraphicsPipeline contextDevice resPipeline
   sdlReleaseGPUBuffer contextDevice resVertexBuffer
@@ -332,57 +317,14 @@ releaseResources Context {..} (Just AppResources {..}) = do
   sdlReleaseGPUSampler contextDevice resSampler
   sdlLog "<-- AppResources Released."
 
--- | eventLoopGPU
-eventLoopGPU :: Context -> AppResources -> IO ()
-eventLoopGPU context resources = do
-  sdlPumpEvents
-  shouldQuit <- processEventsGPU
-  unless shouldQuit $ do
-    renderFrameGPU context resources
-    eventLoopGPU context resources
-
--- | processEventsGPU
-processEventsGPU :: IO Bool
-processEventsGPU = go
-  where
-    go =
-      sdlPollEvent >>= \case
-        Nothing -> return False
-        Just event -> case event of
-          SDLEventQuit _ -> sdlLog "Quit." >> return True
-          SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ sc _ _ _ down _)
-            | down && sc == SDL_SCANCODE_Q -> return True
-            | otherwise -> go
-          _ -> go
-
 -- | renderFrameGPU
-renderFrameGPU :: Context -> AppResources -> IO ()
-renderFrameGPU Context {..} AppResources {..} = do
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer."
-    Just cmdbuf -> do
-      maybeSwapResult <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapResult of
-        Nothing -> void $ sdlSubmitGPUCommandBuffer cmdbuf
-        Just (swapchainTexture, _, _) -> do
-          let colorTargetInfo =
-                defaultColorTargetInfo
-                  { texture = swapchainTexture,
-                    loadOp = SDL_GPU_LOADOP_CLEAR,
-                    storeOp = SDL_GPU_STOREOP_STORE,
-                    clearColor = SDLFColor 0 0 0 1
-                  }
-
-          maybeRp <- sdlBeginGPURenderPass cmdbuf [colorTargetInfo] Nothing
-          case maybeRp of
-            Nothing -> return ()
-            Just rp -> do
-              sdlBindGPUGraphicsPipeline rp resPipeline
-              sdlBindGPUVertexBuffers rp 0 [SDLGPUBufferBinding resVertexBuffer 0]
-              sdlBindGPUIndexBuffer rp (SDLGPUBufferBinding resIndexBuffer 0) SDL_GPU_INDEXELEMENTSIZE_16BIT
-              sdlBindGPUFragmentSamplers rp 0 [SDLGPUTextureSamplerBinding resTexture resSampler]
-              sdlDrawGPUIndexedPrimitives rp 6 1 0 0 0
-              sdlEndGPURenderPass rp
-
-          void $ sdlSubmitGPUCommandBuffer cmdbuf
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context _ AppResources {..} =
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture _ _ ->
+      withRenderPass cmdbuf [clearColorTarget swapchainTexture (SDLFColor 0 0 0 1)] Nothing $ \renderPass -> do
+        sdlBindGPUGraphicsPipeline renderPass resPipeline
+        sdlBindGPUVertexBuffers renderPass 0 [SDLGPUBufferBinding resVertexBuffer 0]
+        sdlBindGPUIndexBuffer renderPass (SDLGPUBufferBinding resIndexBuffer 0) SDL_GPU_INDEXELEMENTSIZE_16BIT
+        sdlBindGPUFragmentSamplers renderPass 0 [SDLGPUTextureSamplerBinding resTexture resSampler]
+        sdlDrawGPUIndexedPrimitives renderPass 6 1 0 0 0

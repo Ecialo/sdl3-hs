@@ -21,12 +21,11 @@ module Main where
 -- - Displays original, copied, and blitted textures.
 -- \|
 
-import Control.Exception (bracket, bracketOnError, finally)
-import Control.Monad (unless, void, when, (>=>))
+import Control.Exception (bracket, bracketOnError)
+import Control.Monad (when)
 import Data.Bits ((.|.))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Unsafe as BSU
-import Data.IORef
 import Data.Maybe (isJust)
 import Data.Word (Word32)
 import Foreign.Marshal.Array (peekArray, pokeArray)
@@ -35,7 +34,6 @@ import Foreign.Ptr (castPtr, plusPtr)
 import Foreign.Storable (peek)
 import GPUCommon
 import SDL3
-import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 
 -- AppResources
@@ -58,27 +56,16 @@ bufferData = [2, 4, 8, 16, 32, 64, 128] -- 7 elements = 28 bytes
 
 -- main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-  maybeResult <- withContext "SDL3 Haskell GPU Copy & Readback" [] runAppGPU
-  case maybeResult of
-    Nothing -> sdlLog "Application initialization failed." >> exitFailure
-    Just _ -> sdlLog "Application finished successfully." >> exitSuccess
-
--- runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context = do
-  sdlLog "Base context initialized."
-  bracket
-    (createAndTestResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create or test resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created, tested, and operations successful. Entering display loop."
-        eventLoopGPU context resources
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU Copy & Readback",
+        appWindowFlags = [],
+        appCreate = createAndTestResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = \_ _ _ -> return False,
+        appRelease = releaseResources
+      }
 
 -- createAndTestResources: Combines Init() and the initial test logic from C
 createAndTestResources :: Context -> IO (Maybe AppResources)
@@ -248,9 +235,8 @@ createAndTestResources Context {..} = do
               return Nothing
 
 -- releaseResources
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
   sdlLog "--> Releasing AppResources..."
   sdlReleaseGPUTexture contextDevice resOriginalTexture
   sdlReleaseGPUTexture contextDevice resTextureCopy
@@ -259,93 +245,55 @@ releaseResources Context {..} (Just AppResources {..}) = do
   sdlReleaseGPUBuffer contextDevice resBufferCopy
   sdlLog "<-- AppResources Released."
 
--- eventLoopGPU
-eventLoopGPU :: Context -> AppResources -> IO ()
-eventLoopGPU context resources = do
-  sdlPumpEvents
-  shouldQuitRef <- newIORef False
-  processEventsGPU shouldQuitRef
-  shouldQuit <- readIORef shouldQuitRef
-  unless shouldQuit $ renderFrameGPU context resources >> eventLoopGPU context resources
-
--- processEventsGPU & handleEventGPU (Simplified to just quit)
-processEventsGPU :: IORef Bool -> IO ()
-processEventsGPU sr = sdlPollEvent >>= maybe (pure ()) (handleEventGPU >=> \q -> when q (writeIORef sr True) >> processEventsGPU sr)
-
-handleEventGPU :: SDLEvent -> IO Bool
-handleEventGPU (SDLEventQuit _) = sdlLog "Quit." >> return True
-handleEventGPU (SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ sc _ _ _ d _)) | d && sc == SDL_SCANCODE_Q = return True
-handleEventGPU _ = return False
-
 -- renderFrameGPU: Blits the processed textures to the screen
-renderFrameGPU :: Context -> AppResources -> IO ()
-renderFrameGPU Context {..} AppResources {..} = do
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer for drawing."
-    Just cmdbuf -> do
-      -- Use the helper function for dimensions
-      maybeSwapResult <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapResult of
-        Nothing -> void (sdlSubmitGPUCommandBuffer cmdbuf `finally` pure ())
-        Just (swapchainTexture, swapW, swapH) -> do
-          -- swapW, swapH are Word32
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context@Context {} _ AppResources {..} =
+  withCommandBuffer context $ \cmdbuf ->
+    -- Use the helper function for dimensions
+    withSwapchainTexture context cmdbuf $ \swapchainTexture swapW swapH -> do
+      -- swapW, swapH are Word32
 
-          -- Clear swapchain
-          let colorTargetInfo =
-                defaultColorTargetInfo -- Use default
-                  { texture = swapchainTexture, -- Update texture
-                    loadOp = SDL_GPU_LOADOP_CLEAR,
-                    storeOp = SDL_GPU_STOREOP_STORE,
-                    clearColor = SDLFColor 0 0 0 1
-                    -- targetCycle = False (already default)
+      -- Clear swapchain
+      withRenderPass cmdbuf [clearColorTarget swapchainTexture (SDLFColor 0 0 0 1)] Nothing $ \_ -> return ()
+
+      -- Blit OriginalTexture to top-left quadrant
+      let blitInfoOrig =
+            SDLGPUBlitInfo
+              (defaultBlitRegion resOriginalTexture textureWidth textureHeight)
+              ((defaultBlitRegion swapchainTexture (fromIntegral swapW) (fromIntegral swapH)) {gpuBlitRegW = swapW `div` 2, gpuBlitRegH = swapH `div` 2})
+              SDL_GPU_LOADOP_LOAD
+              (SDLFColor 0 0 0 0)
+              SDL_FLIP_NONE
+              SDL_GPU_FILTER_NEAREST
+              False
+      sdlBlitGPUTexture cmdbuf blitInfoOrig
+
+      -- Blit TextureCopy to top-right quadrant
+      let blitInfoCopy =
+            SDLGPUBlitInfo
+              (defaultBlitRegion resTextureCopy textureWidth textureHeight)
+              ((defaultBlitRegion swapchainTexture (fromIntegral swapW) (fromIntegral swapH)) {gpuBlitRegX = swapW `div` 2, gpuBlitRegW = swapW `div` 2, gpuBlitRegH = swapH `div` 2})
+              SDL_GPU_LOADOP_LOAD
+              (SDLFColor 0 0 0 0)
+              SDL_FLIP_NONE
+              SDL_GPU_FILTER_NEAREST
+              False
+      sdlBlitGPUTexture cmdbuf blitInfoCopy
+
+      -- Blit TextureSmall to bottom-center-ish quadrant
+      let blitInfoSmall =
+            SDLGPUBlitInfo
+              (defaultBlitRegion resTextureSmall (textureWidth `div` 2) (textureHeight `div` 2))
+              ( (defaultBlitRegion swapchainTexture (fromIntegral swapW) (fromIntegral swapH))
+                  { gpuBlitRegX = swapW `div` 4,
+                    gpuBlitRegY = swapH `div` 2,
+                    gpuBlitRegW = swapW `div` 2,
+                    gpuBlitRegH = swapH `div` 2
                   }
-          mClearPass <- sdlBeginGPURenderPass cmdbuf [colorTargetInfo] Nothing
-          case mClearPass of
-            Nothing -> sdlLog "Failed to begin clear pass"
-            Just clearPass -> sdlEndGPURenderPass clearPass
-
-          -- Blit OriginalTexture to top-left quadrant
-          let blitInfoOrig =
-                SDLGPUBlitInfo
-                  (defaultBlitRegion resOriginalTexture textureWidth textureHeight)
-                  ((defaultBlitRegion swapchainTexture (fromIntegral swapW) (fromIntegral swapH)) {gpuBlitRegW = swapW `div` 2, gpuBlitRegH = swapH `div` 2})
-                  SDL_GPU_LOADOP_LOAD
-                  (SDLFColor 0 0 0 0)
-                  SDL_FLIP_NONE
-                  SDL_GPU_FILTER_NEAREST
-                  False
-          sdlBlitGPUTexture cmdbuf blitInfoOrig
-
-          -- Blit TextureCopy to top-right quadrant
-          let blitInfoCopy =
-                SDLGPUBlitInfo
-                  (defaultBlitRegion resTextureCopy textureWidth textureHeight)
-                  ((defaultBlitRegion swapchainTexture (fromIntegral swapW) (fromIntegral swapH)) {gpuBlitRegX = swapW `div` 2, gpuBlitRegW = swapW `div` 2, gpuBlitRegH = swapH `div` 2})
-                  SDL_GPU_LOADOP_LOAD
-                  (SDLFColor 0 0 0 0)
-                  SDL_FLIP_NONE
-                  SDL_GPU_FILTER_NEAREST
-                  False
-          sdlBlitGPUTexture cmdbuf blitInfoCopy
-
-          -- Blit TextureSmall to bottom-center-ish quadrant
-          let blitInfoSmall =
-                SDLGPUBlitInfo
-                  (defaultBlitRegion resTextureSmall (textureWidth `div` 2) (textureHeight `div` 2))
-                  ( (defaultBlitRegion swapchainTexture (fromIntegral swapW) (fromIntegral swapH))
-                      { gpuBlitRegX = swapW `div` 4,
-                        gpuBlitRegY = swapH `div` 2,
-                        gpuBlitRegW = swapW `div` 2,
-                        gpuBlitRegH = swapH `div` 2
-                      }
-                  )
-                  SDL_GPU_LOADOP_LOAD
-                  (SDLFColor 0 0 0 0)
-                  SDL_FLIP_NONE
-                  SDL_GPU_FILTER_NEAREST
-                  False
-          sdlBlitGPUTexture cmdbuf blitInfoSmall
-
-          submitted <- sdlSubmitGPUCommandBuffer cmdbuf
-          unless submitted $ sdlGetError >>= sdlLog . ("Draw Submit failed: " ++)
+              )
+              SDL_GPU_LOADOP_LOAD
+              (SDLFColor 0 0 0 0)
+              SDL_FLIP_NONE
+              SDL_GPU_FILTER_NEAREST
+              False
+      sdlBlitGPUTexture cmdbuf blitInfoSmall

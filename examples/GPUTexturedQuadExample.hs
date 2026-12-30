@@ -22,19 +22,18 @@
 module Main where
 
 import Control.Exception (SomeException, bracket, bracketOnError, finally, try)
-import Control.Monad (unless, void, when)
+import Control.Monad (unless, when)
 -- Need peek
 
 import Data.Foldable (for_)
 import Data.IORef
 import Data.Maybe (fromJust, isJust, isNothing)
-import Data.Word (Word16, Word32, Word64)
+import Data.Word (Word16, Word32)
 import Foreign.C.Types (CFloat)
 import Foreign.Ptr (Ptr, nullPtr)
 import Foreign.Storable (peek, sizeOf)
 import GPUCommon
 import SDL3
-import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 import System.IO (hFlush, stdout)
 import Text.Printf (printf)
@@ -72,45 +71,21 @@ data AppResources = AppResources
     resVertexBuffer :: SDLGPUBuffer,
     resIndexBuffer :: SDLGPUBuffer,
     resTexture :: SDLGPUTexture,
-    resSamplers :: [SDLGPUSampler]
+    resSamplers :: [SDLGPUSampler],
+    resSamplerIndexRef :: IORef Int
   }
-  deriving (Show)
 
--- main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-
-  maybeResult <- withContext "SDL3 Haskell GPU Sampler States" [SDL_WINDOW_RESIZABLE] runAppGPU
-  case maybeResult of
-    Nothing -> do
-      sdlLog "Application initialization failed (commonInit)."
-      exitFailure
-    Just _ -> do
-      sdlLog "Application finished successfully."
-      exitSuccess
-
--- runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context@Context {} = do
-  sdlLog "Base context initialized."
-  currentSamplerIndexRef <- newIORef 0
-
-  bracket
-    (createResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created successfully."
-        sdlLog "Press Left/Right to switch between sampler states"
-        sdlLog $ "Setting initial sampler state to: " ++ head samplerNames
-        startTime <- sdlGetPerformanceCounter
-        freq <- sdlGetPerformanceFrequency
-        deltaTimeRef <- newIORef 0.0
-        eventLoopGPU context resources startTime freq deltaTimeRef currentSamplerIndexRef
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU Sampler States",
+        appWindowFlags = [SDL_WINDOW_RESIZABLE],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = handleEventGPU,
+        appRelease = releaseResources
+      }
 
 -- createResources -- CORRECTED VERSION WITH SEPARATE hFlush CALLS
 createResources :: Context -> IO (Maybe AppResources)
@@ -166,6 +141,11 @@ createResources Context {contextDevice = dev, contextWindow = win} = do
                     sdlReleaseGPUShader dev vertShader
                     sdlReleaseGPUShader dev fragShader
                     sdlLog "Shaders released."
+                    case maybeResources of
+                      Nothing -> return ()
+                      Just _ -> do
+                        sdlLog "Press Left/Right to switch between sampler states"
+                        sdlLog $ "Setting initial sampler state to: " ++ (samplerNames !! 0)
                     return maybeResources
         )
     _ -> do
@@ -276,6 +256,7 @@ createGpuObjects dev win vertShader fragShader surfacePtr = do
                                   sdlSetGPUBufferName dev indexBuffer "Ravioli Index Buffer"
                                   sdlSetGPUTextureName dev texture "Ravioli Texture 🖼️"
 
+                                  samplerIndexRef <- newIORef 0
                                   return $
                                     Just
                                       AppResources
@@ -283,7 +264,8 @@ createGpuObjects dev win vertShader fragShader surfacePtr = do
                                           resVertexBuffer = vertexBuffer,
                                           resIndexBuffer = indexBuffer,
                                           resTexture = texture,
-                                          resSamplers = samplers
+                                          resSamplers = samplers,
+                                          resSamplerIndexRef = samplerIndexRef
                                         }
                                 else do
                                   sdlLog "!!! Data upload failed. Resource creation aborted."
@@ -454,9 +436,8 @@ recordUploadCommands cmdBuf bufTransfer texTransfer vertexBuf indexBuf texture v
         sdlLog "Upload commands recorded."
         return True
 
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
   sdlLog "--> Releasing AppResources..."
   sdlLog $ "  --> Releasing Pipeline: " ++ show resPipeline
   sdlReleaseGPUGraphicsPipeline contextDevice resPipeline
@@ -475,91 +456,38 @@ releaseResources Context {..} (Just AppResources {..}) = do
   sdlLog "  <-- Samplers Released."
   sdlLog "<-- AppResources Released."
 
-eventLoopGPU :: Context -> AppResources -> Word64 -> Word64 -> IORef Double -> IORef Int -> IO ()
-eventLoopGPU context resources lastTime freq deltaTimeRef samplerIndexRef = do
-  currentTime <- sdlGetPerformanceCounter
-  let deltaTime = fromIntegral (currentTime - lastTime) / fromIntegral freq
-  writeIORef deltaTimeRef (deltaTime * 1000.0)
-  sdlLog $ printf "%.4f" deltaTime
-
-  sdlPumpEvents
-  shouldQuitRef <- newIORef False
-  processEventsGPU shouldQuitRef samplerIndexRef
-  sdlLog "Processed GPU events"
-
-  shouldQuit <- readIORef shouldQuitRef
-  unless shouldQuit $ do
-    renderFrameGPU context resources samplerIndexRef
-    sdlLog "Render frame succeeded"
-    eventLoopGPU context resources currentTime freq deltaTimeRef samplerIndexRef
-
-processEventsGPU :: IORef Bool -> IORef Int -> IO ()
-processEventsGPU shouldQuitRef samplerIndexRef = do
-  maybeEvent <- sdlPollEvent
-  case maybeEvent of
-    Nothing -> return ()
-    Just event -> do
-      quit <- handleEventGPU event samplerIndexRef
-      when quit $ writeIORef shouldQuitRef True
-      processEventsGPU shouldQuitRef samplerIndexRef
-
-handleEventGPU :: SDLEvent -> IORef Int -> IO Bool
-handleEventGPU event samplerIndexRef = case event of
-  SDLEventQuit _ -> sdlLog "Quit event received." >> return True
+handleEventGPU :: Context -> SDLEvent -> AppResources -> IO Bool
+handleEventGPU _ event AppResources {..} = case event of
   SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ scancode _ _ _ down _) | down -> do
     case scancode of
       SDL_SCANCODE_LEFT -> do
-        currentIndex <- atomicModifyIORef' samplerIndexRef $ \i ->
+        currentIndex <- atomicModifyIORef' resSamplerIndexRef $ \i ->
           let newIndex = (i - 1 + samplerCount) `mod` samplerCount
            in (newIndex, newIndex)
         sdlLog $ "Setting sampler state to: " ++ samplerNames !! currentIndex
         return False
       SDL_SCANCODE_RIGHT -> do
-        currentIndex <- atomicModifyIORef' samplerIndexRef $ \i ->
+        currentIndex <- atomicModifyIORef' resSamplerIndexRef $ \i ->
           let newIndex = (i + 1) `mod` samplerCount
            in (newIndex, newIndex)
         sdlLog $ "Setting sampler state to: " ++ samplerNames !! currentIndex
         return False
-      SDL_SCANCODE_Q -> return True
       _ -> return False
   _ -> return False
 
-renderFrameGPU :: Context -> AppResources -> IORef Int -> IO ()
-renderFrameGPU Context {..} AppResources {..} samplerIndexRef = do
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer."
-    Just cmdbuf -> do
-      maybeSwapchain <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapchain of
-        Nothing -> do
-          sdlLog "Error: Failed to acquire swapchain texture."
-          void $ sdlSubmitGPUCommandBuffer cmdbuf `finally` return ()
-        Just (swapchainTexture, _, _) -> do
-          let clearColor = SDLFColor 0.0 0.0 0.0 1.0
-          let colorTargetInfo =
-                defaultColorTargetInfo
-                  { texture = swapchainTexture,
-                    clearColor = clearColor,
-                    loadOp = SDL_GPU_LOADOP_CLEAR,
-                    storeOp = SDL_GPU_STOREOP_STORE
-                  }
-          bracket
-            (sdlBeginGPURenderPass cmdbuf [colorTargetInfo] Nothing)
-            cleanupMaybeRenderPass
-            $ \case
-              Nothing -> sdlLog "Error: Failed to begin render pass."
-              Just renderPass -> do
-                sdlBindGPUGraphicsPipeline renderPass resPipeline
-                let vbBinding = SDLGPUBufferBinding resVertexBuffer 0
-                sdlBindGPUVertexBuffers renderPass 0 [vbBinding]
-                let ibBinding = SDLGPUBufferBinding resIndexBuffer 0
-                sdlBindGPUIndexBuffer renderPass ibBinding SDL_GPU_INDEXELEMENTSIZE_16BIT
-                currentSamplerIndex <- readIORef samplerIndexRef
-                let currentSampler = resSamplers !! currentSamplerIndex
-                let texSamplerBinding = SDLGPUTextureSamplerBinding resTexture currentSampler
-                sdlLog $ "Binding Texture: " ++ show resTexture ++ " with Sampler: " ++ samplerNames !! currentSamplerIndex ++ " (" ++ show currentSampler ++ ")"
-                sdlBindGPUFragmentSamplers renderPass 0 [texSamplerBinding]
-                sdlDrawGPUIndexedPrimitives renderPass 6 1 0 0 0
-          submitted <- sdlSubmitGPUCommandBuffer cmdbuf
-          unless submitted $ sdlLog "Error: Failed to submit render command buffer."
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context _ AppResources {..} =
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture _ _ -> do
+      let clearColor = SDLFColor 0.0 0.0 0.0 1.0
+      withRenderPass cmdbuf [clearColorTarget swapchainTexture clearColor] Nothing $ \renderPass -> do
+        sdlBindGPUGraphicsPipeline renderPass resPipeline
+        let vbBinding = SDLGPUBufferBinding resVertexBuffer 0
+        sdlBindGPUVertexBuffers renderPass 0 [vbBinding]
+        let ibBinding = SDLGPUBufferBinding resIndexBuffer 0
+        sdlBindGPUIndexBuffer renderPass ibBinding SDL_GPU_INDEXELEMENTSIZE_16BIT
+        currentSamplerIndex <- readIORef resSamplerIndexRef
+        let currentSampler = resSamplers !! currentSamplerIndex
+        let texSamplerBinding = SDLGPUTextureSamplerBinding resTexture currentSampler
+        sdlBindGPUFragmentSamplers renderPass 0 [texSamplerBinding]
+        sdlDrawGPUIndexedPrimitives renderPass 6 1 0 0 0

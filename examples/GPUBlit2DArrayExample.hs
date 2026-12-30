@@ -17,7 +17,7 @@
 module Main where
 
 import Control.Exception (bracket)
-import Control.Monad (unless, void, when)
+import Control.Monad (when)
 import Data.Bits ((.|.))
 import Data.Maybe (isJust)
 import Data.Word (Word32)
@@ -26,7 +26,6 @@ import Foreign.Ptr (castPtr, plusPtr)
 import Foreign.Storable (peek)
 import GPUCommon
 import SDL3
-import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 
 -- | Application resources
@@ -38,29 +37,17 @@ data AppResources = AppResources
   }
   deriving (Show)
 
--- | main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-  maybeResult <- withContext "SDL3 Haskell GPU Blit 2D Array" [] runAppGPU
-  case maybeResult of
-    Nothing -> sdlLog "Application initialization failed." >> exitFailure
-    Just _ -> sdlLog "Application finished successfully." >> exitSuccess
-
--- | runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context@Context {..} = do
-  sdlLog "Base context initialized."
-  bracket
-    (createResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created successfully."
-        eventLoopGPU context resources
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU Blit 2D Array",
+        appWindowFlags = [],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = \_ _ _ -> return False,
+        appRelease = releaseResources
+      }
 
 -- | createResources - Creates textures and blits between layers
 createResources :: Context -> IO (Maybe AppResources)
@@ -216,85 +203,46 @@ createResources Context {..} = do
       return Nothing
 
 -- | releaseResources
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
   sdlLog "--> Releasing AppResources..."
   sdlReleaseGPUTexture contextDevice resSourceTexture
   sdlReleaseGPUTexture contextDevice resDestinationTexture
   sdlLog "<-- AppResources Released."
 
--- | eventLoopGPU
-eventLoopGPU :: Context -> AppResources -> IO ()
-eventLoopGPU context resources = do
-  sdlPumpEvents
-  shouldQuit <- processEventsGPU
-  unless shouldQuit $ do
-    renderFrameGPU context resources
-    eventLoopGPU context resources
-
--- | processEventsGPU
-processEventsGPU :: IO Bool
-processEventsGPU =
-  sdlPollEvent >>= \case
-    Nothing -> return False
-    Just event -> case event of
-      SDLEventQuit _ -> sdlLog "Quit." >> return True
-      SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ sc _ _ _ down _)
-        | down && sc == SDL_SCANCODE_Q -> return True
-      _ -> processEventsGPU
-
 -- | renderFrameGPU - Displays source (left) and destination (right) textures
-renderFrameGPU :: Context -> AppResources -> IO ()
-renderFrameGPU Context {..} AppResources {..} = do
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer."
-    Just cmdbuf -> do
-      maybeSwapResult <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapResult of
-        Nothing -> void $ sdlSubmitGPUCommandBuffer cmdbuf
-        Just (swapchainTexture, w, h) -> do
-          -- Clear the screen
-          let colorTargetInfo =
-                defaultColorTargetInfo
-                  { texture = swapchainTexture,
-                    loadOp = SDL_GPU_LOADOP_CLEAR,
-                    storeOp = SDL_GPU_STOREOP_STORE,
-                    clearColor = SDLFColor 0 0 0 1
-                  }
-          maybeRp <- sdlBeginGPURenderPass cmdbuf [colorTargetInfo] Nothing
-          case maybeRp of
-            Nothing -> return ()
-            Just rp -> sdlEndGPURenderPass rp
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context@Context {} _ AppResources {..} =
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture w h -> do
+      -- Clear the screen
+      withRenderPass cmdbuf [clearColorTarget swapchainTexture (SDLFColor 0 0 0 1)] Nothing $ \_ -> return ()
 
-          let halfW = fromIntegral w `div` 2
-              screenH = fromIntegral h
+      let halfW = fromIntegral w `div` 2
+          screenH = fromIntegral h
 
-          -- Left side: blit source layer 0 (original)
-          let blitSrc0 =
-                SDLGPUBlitInfo
-                  { gpuBlitInfoSource = SDLGPUBlitRegion resSourceTexture 0 0 0 0 resSrcWidth resSrcHeight,
-                    gpuBlitInfoDestination = SDLGPUBlitRegion swapchainTexture 0 0 0 0 halfW screenH,
-                    gpuBlitInfoLoadOp = SDL_GPU_LOADOP_LOAD,
-                    gpuBlitInfoClearColor = SDLFColor 0 0 0 1,
-                    gpuBlitInfoFlipMode = SDL_FLIP_NONE,
-                    gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST,
-                    gpuBlitInfoCycle = False
-                  }
-          sdlBlitGPUTexture cmdbuf blitSrc0
+      -- Left side: blit source layer 0 (original)
+      let blitSrc0 =
+            SDLGPUBlitInfo
+              { gpuBlitInfoSource = SDLGPUBlitRegion resSourceTexture 0 0 0 0 resSrcWidth resSrcHeight,
+                gpuBlitInfoDestination = SDLGPUBlitRegion swapchainTexture 0 0 0 0 halfW screenH,
+                gpuBlitInfoLoadOp = SDL_GPU_LOADOP_LOAD,
+                gpuBlitInfoClearColor = SDLFColor 0 0 0 1,
+                gpuBlitInfoFlipMode = SDL_FLIP_NONE,
+                gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST,
+                gpuBlitInfoCycle = False
+              }
+      sdlBlitGPUTexture cmdbuf blitSrc0
 
-          -- Right side: blit destination layer 1 (downscaled inverted)
-          let blitDst1 =
-                SDLGPUBlitInfo
-                  { gpuBlitInfoSource = SDLGPUBlitRegion resDestinationTexture 0 1 0 0 (resSrcWidth `div` 2) (resSrcHeight `div` 2),
-                    gpuBlitInfoDestination = SDLGPUBlitRegion swapchainTexture 0 0 halfW 0 halfW screenH,
-                    gpuBlitInfoLoadOp = SDL_GPU_LOADOP_LOAD,
-                    gpuBlitInfoClearColor = SDLFColor 0 0 0 1,
-                    gpuBlitInfoFlipMode = SDL_FLIP_NONE,
-                    gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST,
-                    gpuBlitInfoCycle = False
-                  }
-          sdlBlitGPUTexture cmdbuf blitDst1
-
-          void $ sdlSubmitGPUCommandBuffer cmdbuf
+      -- Right side: blit destination layer 1 (downscaled inverted)
+      let blitDst1 =
+            SDLGPUBlitInfo
+              { gpuBlitInfoSource = SDLGPUBlitRegion resDestinationTexture 0 1 0 0 (resSrcWidth `div` 2) (resSrcHeight `div` 2),
+                gpuBlitInfoDestination = SDLGPUBlitRegion swapchainTexture 0 0 halfW 0 halfW screenH,
+                gpuBlitInfoLoadOp = SDL_GPU_LOADOP_LOAD,
+                gpuBlitInfoClearColor = SDLFColor 0 0 0 1,
+                gpuBlitInfoFlipMode = SDL_FLIP_NONE,
+                gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST,
+                gpuBlitInfoCycle = False
+              }
+      sdlBlitGPUTexture cmdbuf blitDst1

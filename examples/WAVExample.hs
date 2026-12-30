@@ -16,6 +16,7 @@ import Control.Monad (unless, when)
 import qualified Data.ByteString as BS
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Foreign
+import ExampleCommon
 import SDL3 hiding (round, sin)
 import System.Exit (exitFailure, exitSuccess)
 import Text.Printf (printf)
@@ -144,18 +145,3 @@ handleEvent event deltaTimeRef = case event of
     sdlLog $ printf "Key event received for scancode: %u, Delta Time: %.3f ms" scancode deltaTime
     return $ scancode == SDL_SCANCODE_Q
   _ -> return False
-
--- Helper function to print subsystem names
-printSubsystem :: SDLInitFlags -> IO ()
-printSubsystem flag =
-  sdlLog $
-    "  - " ++ case flag of
-      SDL_INIT_AUDIO -> "Audio"
-      SDL_INIT_VIDEO -> "Video"
-      SDL_INIT_JOYSTICK -> "Joystick"
-      SDL_INIT_HAPTIC -> "Haptic"
-      SDL_INIT_GAMEPAD -> "Gamepad"
-      SDL_INIT_EVENTS -> "Events"
-      SDL_INIT_SENSOR -> "Sensor"
-      SDL_INIT_CAMERA -> "Camera"
-      _ -> "Unknown subsystem"

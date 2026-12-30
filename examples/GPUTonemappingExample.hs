@@ -48,15 +48,14 @@
 -- |
 module Main where
 
-import Control.Exception (bracket, bracketOnError, finally)
-import Control.Monad (forM, forM_, unless, void, when)
+import Control.Exception (bracket, bracketOnError)
+import Control.Monad (forM, forM_, unless, when)
 import Data.Bits ((.|.))
 import Data.IORef
 import Data.Maybe (catMaybes, fromJust, isJust, isNothing)
 import Foreign.Ptr (castPtr)
 import GPUCommon
 import SDL3
-import System.Exit (exitFailure, exitSuccess)
 
 -- AppResources
 data AppResources = AppResources
@@ -103,30 +102,16 @@ tonemapOperatorDisplayNames = ["Reinhard", "ExtendedReinhardLuminance", "Hable",
 
 -- main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-
-  maybeResult <- withContext "SDL3 Haskell GPU Tonemapping" [] runAppGPU
-  case maybeResult of
-    Nothing -> sdlLog "Application initialization failed." >> exitFailure
-    Just _ -> sdlLog "Application finished successfully." >> exitSuccess
-
--- runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context = do
-  sdlLog "Base context initialized."
-  bracket
-    (createResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created successfully."
-        sdlLog "Press Left/Right to cycle swapchain composition"
-        sdlLog "Press Up/Down to cycle tonemap operators"
-        eventLoopGPU context resources
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU Tonemapping",
+        appWindowFlags = [],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = handleEventGPU,
+        appRelease = releaseResources
+      }
 
 -- createResources
 createResources :: Context -> IO (Maybe AppResources)
@@ -269,8 +254,10 @@ createResources Context {..} = do
       -- Initialize IORefs for UI state
       swapCompIdxRef <- newIORef 0
       toneOpIdxRef <- newIORef 0
-      currentSwapCompRef <- newIORef (head swapchainCompositions)
-      currentToneOpRef <- newIORef (head allTonemapOps)
+      currentSwapCompRef <- newIORef (swapchainCompositions !! 0)
+      currentToneOpRef <- newIORef (allTonemapOps !! 0)
+      sdlLog "Press Left/Right to cycle swapchain composition"
+      sdlLog "Press Up/Down to cycle tonemap operators"
 
       return $
         Just
@@ -288,67 +275,39 @@ createResources Context {..} = do
             }
 
 -- releaseResources
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} appResourcesMaybe =
-  -- Use pattern match on Maybe
-  case appResourcesMaybe of
-    Just AppResources {..} -> do
-      let dev = contextDevice -- For convenience
-      sdlLog "--> Releasing AppResources..."
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
+  let dev = contextDevice -- For convenience
+  sdlLog "--> Releasing AppResources..."
 
-      sdlLog $ "  --> Releasing " ++ show (length resTonemapOperators) ++ " Tonemap Operator Compute Pipelines..."
-      forM_ (zip [0 ..] resTonemapOperators) $ \(idx, pipeline) -> do
-        -- It might be nice to associate names with these if you store them that way
-        sdlLog $ "    Releasing Tonemap Operator Pipeline #" ++ show idx ++ ": " ++ show (tonemapOperatorDisplayNames !! idx) ++ " " ++ show pipeline
-        sdlReleaseGPUComputePipeline dev pipeline
+  sdlLog $ "  --> Releasing " ++ show (length resTonemapOperators) ++ " Tonemap Operator Compute Pipelines..."
+  forM_ (zip [0 ..] resTonemapOperators) $ \(idx, pipeline) -> do
+    -- It might be nice to associate names with these if you store them that way
+    sdlLog $ "    Releasing Tonemap Operator Pipeline #" ++ show idx ++ ": " ++ show (tonemapOperatorDisplayNames !! idx) ++ " " ++ show pipeline
+    sdlReleaseGPUComputePipeline dev pipeline
 
-      sdlLog $ "  --> Releasing LinearToSRGB Compute Pipeline: " ++ show resLinearToSRGBPipeline
-      sdlReleaseGPUComputePipeline dev resLinearToSRGBPipeline
+  sdlLog $ "  --> Releasing LinearToSRGB Compute Pipeline: " ++ show resLinearToSRGBPipeline
+  sdlReleaseGPUComputePipeline dev resLinearToSRGBPipeline
 
-      sdlLog $ "  --> Releasing LinearToST2084 Compute Pipeline: " ++ show resLinearToST2084Pipeline
-      sdlReleaseGPUComputePipeline dev resLinearToST2084Pipeline
+  sdlLog $ "  --> Releasing LinearToST2084 Compute Pipeline: " ++ show resLinearToST2084Pipeline
+  sdlReleaseGPUComputePipeline dev resLinearToST2084Pipeline
 
-      sdlLog $ "  --> Releasing HDR Texture: " ++ show resHDRTexture
-      sdlReleaseGPUTexture dev resHDRTexture
+  sdlLog $ "  --> Releasing HDR Texture: " ++ show resHDRTexture
+  sdlReleaseGPUTexture dev resHDRTexture
 
-      sdlLog $ "  --> Releasing ToneMap Texture: " ++ show resToneMapTexture
-      sdlReleaseGPUTexture dev resToneMapTexture
+  sdlLog $ "  --> Releasing ToneMap Texture: " ++ show resToneMapTexture
+  sdlReleaseGPUTexture dev resToneMapTexture
 
-      sdlLog $ "  --> Releasing Transfer Texture: " ++ show resTransferTexture
-      sdlReleaseGPUTexture dev resTransferTexture
+  sdlLog $ "  --> Releasing Transfer Texture: " ++ show resTransferTexture
+  sdlReleaseGPUTexture dev resTransferTexture
 
-      sdlLog "<-- AppResources Released."
-
--- eventLoopGPU
-eventLoopGPU :: Context -> AppResources -> IO ()
-eventLoopGPU context resources = do
-  sdlPumpEvents
-  shouldQuitRef <- newIORef False
-  processEventsGPU context resources shouldQuitRef
-  shouldQuit <- readIORef shouldQuitRef
-  unless shouldQuit $ do
-    renderFrameGPU context resources
-    eventLoopGPU context resources
-
--- processEventsGPU
-processEventsGPU :: Context -> AppResources -> IORef Bool -> IO ()
-processEventsGPU context resources quitRef = do
-  maybeEvent <- sdlPollEvent
-  case maybeEvent of
-    Nothing -> return ()
-    Just event -> do
-      quit <- handleEventGPU context resources event
-      when quit $ writeIORef quitRef True
-      processEventsGPU context resources quitRef
+  sdlLog "<-- AppResources Released."
 
 -- handleEventGPU for UI interaction
-handleEventGPU :: Context -> AppResources -> SDLEvent -> IO Bool
-handleEventGPU context@Context {} AppResources {..} event = case event of
-  SDLEventQuit _ -> sdlLog "Quit event received." >> return True
+handleEventGPU :: Context -> SDLEvent -> AppResources -> IO Bool
+handleEventGPU context@Context {} event AppResources {..} = case event of
   SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ scancode _ _ _ down _) | down -> do
     case scancode of
-      SDL_SCANCODE_Q -> return True
       SDL_SCANCODE_LEFT -> do
         idx <- atomicModifyIORef' swapchainCompositionIndexRef $ \i ->
           let newIdx = (i - 1 + length swapchainCompositions) `mod` length swapchainCompositions
@@ -395,83 +354,69 @@ changeTonemapOperator newOp opName opRef = do
   writeIORef opRef newOp
 
 -- renderFrameGPU
-renderFrameGPU :: Context -> AppResources -> IO ()
-renderFrameGPU Context {..} AppResources {..} = do
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer."
-    Just cmdbuf -> do
-      maybeSwapResult <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapResult of
-        Nothing -> void (sdlSubmitGPUCommandBuffer cmdbuf `finally` pure ())
-        Just (swapchainTexture, swapW, swapH) -> do
-          let texW = swapW
-          let texH = swapH
-          -- 1. Tonemap Pass
-          currentToneOp <- readIORef currentTonemapOperatorRef
-          maybeTonePass <-
-            sdlBeginGPUComputePass
-              cmdbuf
-              [SDLGPUStorageTextureReadWriteBinding resToneMapTexture 0 0 True] -- Write to ToneMapTexture, cycle
-              [] -- No storage buffers
-          case maybeTonePass of
-            Nothing -> sdlLog "!!! Failed to begin Tonemap compute pass."
-            Just tonePass -> do
-              sdlBindGPUComputePipeline tonePass currentToneOp
-              -- Bind HDRTexture as read-only for the tonemapper
-              -- Assuming slot 0 for read-only storage textures in tonemapper shader
-              sdlBindGPUComputeStorageTextures tonePass 0 [resHDRTexture]
-              sdlDispatchGPUCompute tonePass (texW `div` 8) (texH `div` 8) 1
-              sdlEndGPUComputePass tonePass
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context@Context {} _ AppResources {..} =
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture swapW swapH -> do
+      let texW = swapW
+      let texH = swapH
+      -- 1. Tonemap Pass
+      currentToneOp <- readIORef currentTonemapOperatorRef
+      withComputePass
+        cmdbuf
+        [SDLGPUStorageTextureReadWriteBinding resToneMapTexture 0 0 True] -- Write to ToneMapTexture, cycle
+        [] -- No storage buffers
+        $ \tonePass -> do
+          sdlBindGPUComputePipeline tonePass currentToneOp
+          -- Bind HDRTexture as read-only for the tonemapper
+          -- Assuming slot 0 for read-only storage textures in tonemapper shader
+          sdlBindGPUComputeStorageTextures tonePass 0 [resHDRTexture]
+          sdlDispatchGPUCompute tonePass (texW `div` 8) (texH `div` 8) 1
 
-          -- 2. Transfer to Target Color Space if Necessary
-          currentSwapComp <- readIORef currentSwapchainCompositionRef
-          let blitSourceTexture =
-                if currentSwapComp == SDL_GPU_SWAPCHAINCOMPOSITION_SDR
-                  || currentSwapComp == SDL_GPU_SWAPCHAINCOMPOSITION_HDR10_ST2084
-                  then do
-                    -- This block needs to be IO (Maybe SDLGPUTexture)
-                    mp <-
-                      sdlBeginGPUComputePass
-                        cmdbuf
-                        [SDLGPUStorageTextureReadWriteBinding resTransferTexture 0 0 True]
-                        []
-                    case mp of
-                      Nothing -> sdlLog "!!! Failed to begin Color Space transform pass." >> return resToneMapTexture -- Fallback
-                      Just postPass -> do
-                        let pipelineToUse =
-                              if currentSwapComp == SDL_GPU_SWAPCHAINCOMPOSITION_SDR
-                                then resLinearToSRGBPipeline
-                                else resLinearToST2084Pipeline
-                        sdlBindGPUComputePipeline postPass pipelineToUse
-                        -- Bind ToneMapTexture as read-only for this pass
-                        sdlBindGPUComputeStorageTextures postPass 0 [resToneMapTexture]
-                        sdlDispatchGPUCompute postPass (texW `div` 8) (texH `div` 8) 1
-                        sdlEndGPUComputePass postPass
-                        return resTransferTexture -- Success, blit from TransferTexture
-                  else return resToneMapTexture -- No transform needed, blit from ToneMapTexture
-          finalBlitSource <- blitSourceTexture -- Execute the IO action
+      -- 2. Transfer to Target Color Space if Necessary
+      currentSwapComp <- readIORef currentSwapchainCompositionRef
+      let blitSourceTexture =
+            if currentSwapComp == SDL_GPU_SWAPCHAINCOMPOSITION_SDR
+              || currentSwapComp == SDL_GPU_SWAPCHAINCOMPOSITION_HDR10_ST2084
+              then do
+                -- This block needs to be IO (Maybe SDLGPUTexture)
+                mp <-
+                  sdlBeginGPUComputePass
+                    cmdbuf
+                    [SDLGPUStorageTextureReadWriteBinding resTransferTexture 0 0 True]
+                    []
+                case mp of
+                  Nothing -> sdlLog "!!! Failed to begin Color Space transform pass." >> return resToneMapTexture -- Fallback
+                  Just postPass -> do
+                    let pipelineToUse =
+                          if currentSwapComp == SDL_GPU_SWAPCHAINCOMPOSITION_SDR
+                            then resLinearToSRGBPipeline
+                            else resLinearToST2084Pipeline
+                    sdlBindGPUComputePipeline postPass pipelineToUse
+                    -- Bind ToneMapTexture as read-only for this pass
+                    sdlBindGPUComputeStorageTextures postPass 0 [resToneMapTexture]
+                    sdlDispatchGPUCompute postPass (texW `div` 8) (texH `div` 8) 1
+                    sdlEndGPUComputePass postPass
+                    return resTransferTexture -- Success, blit from TransferTexture
+              else return resToneMapTexture -- No transform needed, blit from ToneMapTexture
+      finalBlitSource <- blitSourceTexture -- Execute the IO action
 
-          -- 3. Blit to Swapchain
-          let srcBlitRegion = defaultBlitRegion finalBlitSource (fromIntegral texW) (fromIntegral texH)
-          let dstBlitRegion =
-                (defaultBlitRegion swapchainTexture (fromIntegral swapW) (fromIntegral swapH))
-                  { gpuBlitRegW = swapW,
-                    gpuBlitRegH = swapH
-                  }
+      -- 3. Blit to Swapchain
+      let srcBlitRegion = defaultBlitRegion finalBlitSource (fromIntegral texW) (fromIntegral texH)
+      let dstBlitRegion =
+            (defaultBlitRegion swapchainTexture (fromIntegral swapW) (fromIntegral swapH))
+              { gpuBlitRegW = swapW,
+                gpuBlitRegH = swapH
+              }
 
-          let blitInfo =
-                SDLGPUBlitInfo
-                  { gpuBlitInfoSource = srcBlitRegion,
-                    gpuBlitInfoDestination = dstBlitRegion,
-                    gpuBlitInfoLoadOp = SDL_GPU_LOADOP_DONT_CARE,
-                    gpuBlitInfoClearColor = SDLFColor 0 0 0 0,
-                    gpuBlitInfoFlipMode = SDL_FLIP_NONE,
-                    gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST, -- C example uses NEAREST for final blit
-                    gpuBlitInfoCycle = False
-                  }
-          sdlBlitGPUTexture cmdbuf blitInfo
-
-          -- Submit
-          submitted <- sdlSubmitGPUCommandBuffer cmdbuf
-          unless submitted $ sdlGetError >>= sdlLog . ("Submit failed: " ++)
+      let blitInfo =
+            SDLGPUBlitInfo
+              { gpuBlitInfoSource = srcBlitRegion,
+                gpuBlitInfoDestination = dstBlitRegion,
+                gpuBlitInfoLoadOp = SDL_GPU_LOADOP_DONT_CARE,
+                gpuBlitInfoClearColor = SDLFColor 0 0 0 0,
+                gpuBlitInfoFlipMode = SDL_FLIP_NONE,
+                gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST, -- C example uses NEAREST for final blit
+                gpuBlitInfoCycle = False
+              }
+      sdlBlitGPUTexture cmdbuf blitInfo

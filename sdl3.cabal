@@ -101,6 +101,7 @@ flag static-linking
 library
   -- Modules exported by the library.
   exposed-modules:
+    ExampleCommon
     GPUCommon
     SDL3
     SDL3.Assert

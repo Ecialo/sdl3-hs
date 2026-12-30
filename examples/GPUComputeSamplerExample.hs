@@ -20,8 +20,8 @@
 -- |
 module Main where
 
-import Control.Exception (bracket, bracketOnError, finally)
-import Control.Monad (forM, forM_, unless, void, when)
+import Control.Exception (bracket, bracketOnError)
+import Control.Monad (forM, forM_)
 import Data.Bits ((.|.))
 import Data.IORef
 import Data.Maybe (fromJust, isJust)
@@ -30,7 +30,6 @@ import Foreign.C.Types (CFloat)
 import Foreign.Storable (peek)
 import GPUCommon
 import SDL3
-import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 
 samplerCount :: Int
@@ -89,30 +88,16 @@ data AppResources = AppResources
 
 -- main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-  maybeResult <- withContext "SDL3 Haskell GPU Compute Textured Quad" [] runAppGPU
-  case maybeResult of
-    Nothing -> sdlLog "Application initialization failed." >> exitFailure
-    Just _ -> sdlLog "Application finished successfully." >> exitSuccess
-
--- runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context = do
-  sdlLog "Base context initialized."
-  bracket
-    (createResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created successfully."
-        sdlLog "Press Left/Right to switch sampler states for compute shader"
-        initialSamplerIdx <- readIORef (currentSamplerIndexRef resources)
-        sdlLog $ "Initial sampler for compute: " ++ (samplerNames !! initialSamplerIdx)
-        eventLoopGPU context resources
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU Compute Textured Quad",
+        appWindowFlags = [],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = handleEventGPU,
+        appRelease = releaseResources
+      }
 
 -- createResources
 createResources :: Context -> IO (Maybe AppResources)
@@ -200,6 +185,9 @@ createResources Context {..} = do
           then do
             samplerIdxRef <- newIORef 0
             sdlLog "--- All core resources created and source texture uploaded ---"
+            sdlLog "Press Left/Right to switch sampler states for compute shader"
+            initialSamplerIdx <- readIORef samplerIdxRef
+            sdlLog $ "Initial sampler for compute: " ++ (samplerNames !! initialSamplerIdx)
             return $
               Just
                 AppResources
@@ -218,9 +206,8 @@ createResources Context {..} = do
             return Nothing
 
 -- releaseResources
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
   sdlLog "--> Releasing AppResources..."
   sdlReleaseGPUComputePipeline contextDevice resComputePipeline
   sdlReleaseGPUTexture contextDevice resSourceTexture
@@ -228,108 +215,68 @@ releaseResources Context {..} (Just AppResources {..}) = do
   forM_ resSamplers (sdlReleaseGPUSampler contextDevice)
   sdlLog "<-- AppResources Released."
 
--- eventLoopGPU
-eventLoopGPU :: Context -> AppResources -> IO ()
-eventLoopGPU context resources@AppResources {} = do
-  sdlPumpEvents
-  shouldQuitRef <- newIORef False
-  processEventsGPU context resources shouldQuitRef
-
-  shouldQuit <- readIORef shouldQuitRef
-  unless shouldQuit $ do
-    renderFrameGPU context resources
-    eventLoopGPU context resources
-
--- processEventsGPU
-processEventsGPU :: Context -> AppResources -> IORef Bool -> IO ()
-processEventsGPU context resources quitRef = do
-  maybeEvent <- sdlPollEvent
-  case maybeEvent of
-    Nothing -> return ()
-    Just event -> do
-      quit <- handleEventGPU context resources event
-      when quit $ writeIORef quitRef True
-      processEventsGPU context resources quitRef
-
 -- handleEventGPU for UI interaction (sampler switching)
-handleEventGPU :: Context -> AppResources -> SDLEvent -> IO Bool
-handleEventGPU _ AppResources {..} event = case event of
-  SDLEventQuit _ -> sdlLog "Quit event received." >> return True
-  SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ scancode _ _ _ down _) | down -> do
-    case scancode of
-      SDL_SCANCODE_Q -> return True
-      SDL_SCANCODE_LEFT -> do
-        idx <- atomicModifyIORef' currentSamplerIndexRef $ \i ->
-          let newIdx = (i - 1 + samplerCount) `mod` samplerCount
-           in (newIdx, newIdx)
-        sdlLog $ "Compute Sampler: " ++ (samplerNames !! idx)
-        return False
-      SDL_SCANCODE_RIGHT -> do
-        idx <- atomicModifyIORef' currentSamplerIndexRef $ \i ->
-          let newIdx = (i + 1) `mod` samplerCount
-           in (newIdx, newIdx)
-        sdlLog $ "Compute Sampler: " ++ (samplerNames !! idx)
-        return False
-      _ -> return False
+handleEventGPU :: Context -> SDLEvent -> AppResources -> IO Bool
+handleEventGPU _ event AppResources {..} = case event of
+  SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ scancode _ _ _ down _) | down -> case scancode of
+    SDL_SCANCODE_LEFT -> do
+      idx <- atomicModifyIORef' currentSamplerIndexRef $ \i ->
+        let newIdx = (i - 1 + samplerCount) `mod` samplerCount
+         in (newIdx, newIdx)
+      sdlLog $ "Compute Sampler: " ++ (samplerNames !! idx)
+      return False
+    SDL_SCANCODE_RIGHT -> do
+      idx <- atomicModifyIORef' currentSamplerIndexRef $ \i ->
+        let newIdx = (i + 1) `mod` samplerCount
+         in (newIdx, newIdx)
+      sdlLog $ "Compute Sampler: " ++ (samplerNames !! idx)
+      return False
+    _ -> return False
   _ -> return False
 
 -- renderFrameGPU
-renderFrameGPU :: Context -> AppResources -> IO ()
-renderFrameGPU Context {..} AppResources {..} = do
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer."
-    Just cmdbuf -> do
-      maybeSwapResult <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapResult of
-        Nothing -> void (sdlSubmitGPUCommandBuffer cmdbuf `finally` pure ())
-        Just (swapchainTexture, swapW, swapH) -> do
-          -- Texture dimensions for dispatch (WriteTexture is 640x480)
-          let dispatchW = 640 :: Word32
-          let dispatchH = 480 :: Word32
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context@Context {} _ AppResources {..} =
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture swapW swapH -> do
+      -- Texture dimensions for dispatch (WriteTexture is 640x480)
+      let dispatchW = 640 :: Word32
+      let dispatchH = 480 :: Word32
 
-          -- 1. Compute Pass to process/write to resWriteTexture
-          currentIndex <- readIORef currentSamplerIndexRef
-          let currentSamplerForCompute = resSamplers !! currentIndex
+      -- 1. Compute Pass to process/write to resWriteTexture
+      currentIndex <- readIORef currentSamplerIndexRef
+      let currentSamplerForCompute = resSamplers !! currentIndex
 
-          maybeComputePass <-
-            sdlBeginGPUComputePass
-              cmdbuf
-              [SDLGPUStorageTextureReadWriteBinding resWriteTexture 0 0 True] -- Write to WriteTexture, cycle
-              [] -- No storage buffers
-          case maybeComputePass of
-            Nothing -> sdlLog "!!! Failed to begin Compute pass."
-            Just computePass -> do
-              sdlBindGPUComputePipeline computePass resComputePipeline
-              -- Bind source texture and current sampler for compute shader to read
-              let computeSamplerBinding = SDLGPUTextureSamplerBinding resSourceTexture currentSamplerForCompute
-              sdlBindGPUComputeSamplers computePass 0 [computeSamplerBinding]
-              -- Push texcoordMultiplier uniform
-              let texcoordMultiplier = 0.25 :: CFloat
-              sdlPushGPUComputeUniformData cmdbuf 0 texcoordMultiplier
-              sdlDispatchGPUCompute computePass (dispatchW `div` 8) (dispatchH `div` 8) 1
-              sdlEndGPUComputePass computePass
+      withComputePass
+        cmdbuf
+        [SDLGPUStorageTextureReadWriteBinding resWriteTexture 0 0 True] -- Write to WriteTexture, cycle
+        [] -- No storage buffers
+        $ \computePass -> do
+          sdlBindGPUComputePipeline computePass resComputePipeline
+          -- Bind source texture and current sampler for compute shader to read
+          let computeSamplerBinding = SDLGPUTextureSamplerBinding resSourceTexture currentSamplerForCompute
+          sdlBindGPUComputeSamplers computePass 0 [computeSamplerBinding]
+          -- Push texcoordMultiplier uniform
+          let texcoordMultiplier = 0.25 :: CFloat
+          sdlPushGPUComputeUniformData cmdbuf 0 texcoordMultiplier
+          sdlDispatchGPUCompute computePass (dispatchW `div` 8) (dispatchH `div` 8) 1
 
-          -- 2. Blit resWriteTexture to Swapchain
-          let srcBlitRegion = defaultBlitRegion resWriteTexture (fromIntegral dispatchW) (fromIntegral dispatchH)
-          let dstBlitRegion =
-                (defaultBlitRegion swapchainTexture (fromIntegral swapW) (fromIntegral swapH))
-                  { gpuBlitRegW = swapW,
-                    gpuBlitRegH = swapH
-                  }
+      -- 2. Blit resWriteTexture to Swapchain
+      let srcBlitRegion = defaultBlitRegion resWriteTexture (fromIntegral dispatchW) (fromIntegral dispatchH)
+      let dstBlitRegion =
+            (defaultBlitRegion swapchainTexture (fromIntegral swapW) (fromIntegral swapH))
+              { gpuBlitRegW = swapW,
+                gpuBlitRegH = swapH
+              }
 
-          let blitInfo =
-                SDLGPUBlitInfo
-                  { gpuBlitInfoSource = srcBlitRegion,
-                    gpuBlitInfoDestination = dstBlitRegion,
-                    gpuBlitInfoLoadOp = SDL_GPU_LOADOP_DONT_CARE,
-                    gpuBlitInfoClearColor = SDLFColor 0 0 0 0,
-                    gpuBlitInfoFlipMode = SDL_FLIP_NONE,
-                    gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST,
-                    gpuBlitInfoCycle = False
-                  }
-          sdlBlitGPUTexture cmdbuf blitInfo
-
-          -- Submit
-          submitted <- sdlSubmitGPUCommandBuffer cmdbuf
-          unless submitted $ sdlGetError >>= sdlLog . ("Submit failed: " ++)
+      let blitInfo =
+            SDLGPUBlitInfo
+              { gpuBlitInfoSource = srcBlitRegion,
+                gpuBlitInfoDestination = dstBlitRegion,
+                gpuBlitInfoLoadOp = SDL_GPU_LOADOP_DONT_CARE,
+                gpuBlitInfoClearColor = SDLFColor 0 0 0 0,
+                gpuBlitInfoFlipMode = SDL_FLIP_NONE,
+                gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST,
+                gpuBlitInfoCycle = False
+              }
+      sdlBlitGPUTexture cmdbuf blitInfo

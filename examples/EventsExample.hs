@@ -3,6 +3,7 @@ module Main where
 import Control.Monad (unless, when)
 import Data.IORef
 import Data.Word (Word64)
+import ExampleCommon
 import SDL3
 import System.Exit (exitFailure, exitSuccess)
 import Text.Printf (printf)
@@ -108,21 +109,5 @@ handleEvent event deltaTimeRef = case event of
     return False
   _ -> return False
 
--- Helper function to print subsystem names
-printSubsystem :: SDLInitFlags -> IO ()
-printSubsystem flag =
-  sdlLog $
-    "  - " ++ case flag of
-      SDL_INIT_AUDIO -> "Audio"
-      SDL_INIT_VIDEO -> "Video"
-      SDL_INIT_JOYSTICK -> "Joystick"
-      SDL_INIT_HAPTIC -> "Haptic"
-      SDL_INIT_GAMEPAD -> "Gamepad"
-      SDL_INIT_EVENTS -> "Events"
-      SDL_INIT_SENSOR -> "Sensor"
-      SDL_INIT_CAMERA -> "Camera"
-      _ -> "Unknown subsystem"
-
--- Function to log the frame time in milliseconds with decimal precision
 logFrameTime :: Double -> IO ()
 logFrameTime frameTime = sdlLog $ printf "Frame time: %.4f ms" frameTime

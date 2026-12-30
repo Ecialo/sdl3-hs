@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+* The GPU examples share one app skeleton. `GPUCommon` has `GPUApp`, a record with the four
+  hooks an example fills in (`appCreate`, `appRender`, `appHandleEvent`, `appRelease`), and
+  `runGPUApp`, which opens the window, pumps the events, keeps the frame clock and brackets the
+  resources. `withCommandBuffer`, `withSwapchainTexture`, `withRenderPass`, `withComputePass` and
+  `withCopyPass` bracket the objects one frame is made of, and `clearColorTarget` is the usual
+  swapchain target. Each of the 32 examples used to carry its own copy of all that, and the copies
+  had drifted: the time step was seconds in one copy and milliseconds in the next, two examples
+  logged every frame, two ignored a failed submit, one never submitted a command buffer it could
+  not get a swapchain texture for, and a resource failure ended the process with the exit code 0
+  and the message "Application finished successfully". Now a failed example exits with 1.
+* `loadShader` no longer prints the working directory to stdout; it did once per shader.
+* `printSubsystem` is in the new module `ExampleCommon` instead of fourteen copies, two of which
+  were never called.
+* The compute uniforms example advances its uniform by the frame's elapsed time; it added a fixed
+  amount per frame and so animated faster on a faster display.
 * Callbacks handed to SDL are released again. The functions that register one
   return an `SDLCallback` handle (`sdlAddTimer`, `sdlAddTimerNS`,
   `sdlAddEventWatch`, `sdlAddHintCallback`, `sdlSetEventFilter`), the removal

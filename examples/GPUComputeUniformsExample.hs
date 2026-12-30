@@ -34,19 +34,15 @@ module Main where
 
 -- Import common setup, GradientUniforms, helpers
 
-import Control.Exception (bracket, finally)
-import Control.Monad (unless, void, when)
 -- For Storable class constraints
 -- For time type
 
 import Data.Bits ((.|.))
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
-import Foreign.C.Types (CFloat)
+import Foreign.C.Types (CFloat (..))
 import Foreign.Ptr (castPtr)
 import Foreign.Storable (Storable (..))
 import GPUCommon
 import SDL3
-import System.Exit (exitFailure, exitSuccess)
 
 -- AppResources for this example
 data AppResources = AppResources
@@ -68,35 +64,16 @@ instance Storable GradientUniforms where
 
 -- main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-
-  maybeResult <- withContext "SDL3 Haskell GPU Gradient Texture" [] runAppGPU
-  case maybeResult of
-    Nothing -> do
-      sdlLog "Application initialization failed."
-      exitFailure
-    Just _ -> do
-      sdlLog "Application finished successfully."
-      exitSuccess
-
--- runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context@Context {} = do
-  sdlLog "Base context initialized."
-  -- IORef for the 'time' uniform value
-  timeUniformRef <- newIORef (GradientUniforms {time = 0.0 :: CFloat})
-
-  bracket
-    (createResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created successfully. Entering event loop."
-        eventLoopGPU context resources timeUniformRef
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU Gradient Texture",
+        appWindowFlags = [],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = \_ _ _ -> return False,
+        appRelease = releaseResources
+      }
 
 -- createResources
 createResources :: Context -> IO (Maybe AppResources)
@@ -152,9 +129,8 @@ createResources Context {contextDevice = dev, contextWindow = win} = do
                     }
 
 -- releaseResources
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {contextDevice = dev} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {contextDevice = dev} AppResources {..} = do
   sdlLog "--> Releasing AppResources..."
   sdlLog $ "  --> Releasing Gradient Compute Pipeline: " ++ show resGradientPipeline
   sdlReleaseGPUComputePipeline dev resGradientPipeline
@@ -162,101 +138,50 @@ releaseResources Context {contextDevice = dev} (Just AppResources {..}) = do
   sdlReleaseGPUTexture dev resGradientTexture
   sdlLog "<-- AppResources Released."
 
--- eventLoopGPU
-eventLoopGPU :: Context -> AppResources -> IORef GradientUniforms -> IO ()
-eventLoopGPU context resources timeUniformRef = do
-  -- Update time uniform
-  modifyIORef' timeUniformRef (\u -> u {time = time (u :: GradientUniforms) + 0.01})
-
-  sdlPumpEvents
-  shouldQuitRef <- newIORef False
-  processEventsGPU shouldQuitRef
-
-  shouldQuit <- readIORef shouldQuitRef
-  unless shouldQuit $ do
-    renderFrameGPU context resources timeUniformRef
-    eventLoopGPU context resources timeUniformRef
-
-processEventsGPU :: IORef Bool -> IO ()
-processEventsGPU shouldQuitRef = do
-  maybeEvent <- sdlPollEvent
-  case maybeEvent of
-    Nothing -> return ()
-    Just event -> do
-      quit <- handleEventGPU event
-      when quit $ writeIORef shouldQuitRef True
-      processEventsGPU shouldQuitRef
-
-handleEventGPU :: SDLEvent -> IO Bool
-handleEventGPU event = case event of
-  SDLEventQuit _ -> sdlLog "Quit event received." >> return True
-  SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ scancode _ _ _ down _) | down -> do
-    case scancode of
-      SDL_SCANCODE_Q -> return True
-      _ -> return False
-  _ -> return False
-
 -- renderFrameGPU
-renderFrameGPU :: Context -> AppResources -> IORef GradientUniforms -> IO ()
-renderFrameGPU Context {..} AppResources {..} timeUniformRef = do
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer."
-    Just cmdbuf -> do
-      maybeSwapchainResult <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapchainResult of
-        Nothing -> do
-          sdlLog "Error: Failed to acquire swapchain texture with dimensions."
-          void (sdlSubmitGPUCommandBuffer cmdbuf `finally` return ())
-        Just (swapchainTexture, w, h) -> do
-          -- Begin Compute Pass to generate gradient
-          maybeComputePass <-
-            sdlBeginGPUComputePass
-              cmdbuf
-              [SDLGPUStorageTextureReadWriteBinding resGradientTexture 0 0 True] -- Cycle the texture
-              [] -- No storage buffers
-          case maybeComputePass of
-            Nothing -> sdlLog "!!! Failed to begin compute pass for gradient."
-            Just computePass -> do
-              sdlBindGPUComputePipeline computePass resGradientPipeline
-              gradientUniformsValue <- readIORef timeUniformRef
-              sdlPushGPUComputeUniformData cmdbuf 0 gradientUniformsValue
-              sdlDispatchGPUCompute computePass (w `div` 8) (h `div` 8) 1
-              sdlEndGPUComputePass computePass
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context@Context {} frame AppResources {..} =
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture w h -> do
+      -- Begin Compute Pass to generate gradient
+      withComputePass
+        cmdbuf
+        [SDLGPUStorageTextureReadWriteBinding resGradientTexture 0 0 True] -- Cycle the texture
+        [] -- No storage buffers
+        $ \computePass -> do
+          sdlBindGPUComputePipeline computePass resGradientPipeline
+          sdlPushGPUComputeUniformData cmdbuf 0 (GradientUniforms {time = CFloat (frameElapsed frame)})
+          sdlDispatchGPUCompute computePass (w `div` 8) (h `div` 8) 1
 
-          -- Blit the generated gradient texture to the swapchain
-          let srcRegion =
-                SDLGPUBlitRegion
-                  { gpuBlitRegTexture = resGradientTexture,
-                    gpuBlitRegMipLevel = 0,
-                    gpuBlitRegLayerOrDepthPlane = 0, -- It's a 2D texture
-                    gpuBlitRegX = 0,
-                    gpuBlitRegY = 0,
-                    gpuBlitRegW = w, -- Blit entire texture
-                    gpuBlitRegH = h
-                  }
-          let dstRegion =
-                SDLGPUBlitRegion
-                  { gpuBlitRegTexture = swapchainTexture,
-                    gpuBlitRegMipLevel = 0,
-                    gpuBlitRegLayerOrDepthPlane = 0,
-                    gpuBlitRegX = 0,
-                    gpuBlitRegY = 0,
-                    gpuBlitRegW = w, -- Blit to entire swapchain
-                    gpuBlitRegH = h
-                  }
-          let blitInfo =
-                SDLGPUBlitInfo
-                  { gpuBlitInfoSource = srcRegion,
-                    gpuBlitInfoDestination = dstRegion,
-                    gpuBlitInfoLoadOp = SDL_GPU_LOADOP_DONT_CARE, -- Destination content doesn't matter before blit
-                    gpuBlitInfoClearColor = SDLFColor 0 0 0 0, -- Not used
-                    gpuBlitInfoFlipMode = SDL_FLIP_NONE,
-                    gpuBlitInfoFilter = SDL_GPU_FILTER_LINEAR, -- Linear filter as in C example
-                    gpuBlitInfoCycle = False
-                  }
-          sdlBlitGPUTexture cmdbuf blitInfo
-
-          -- Submit all commands
-          submitted <- sdlSubmitGPUCommandBuffer cmdbuf
-          unless submitted $ sdlLog "Error: Failed to submit render command buffer."
+      -- Blit the generated gradient texture to the swapchain
+      let srcRegion =
+            SDLGPUBlitRegion
+              { gpuBlitRegTexture = resGradientTexture,
+                gpuBlitRegMipLevel = 0,
+                gpuBlitRegLayerOrDepthPlane = 0, -- It's a 2D texture
+                gpuBlitRegX = 0,
+                gpuBlitRegY = 0,
+                gpuBlitRegW = w, -- Blit entire texture
+                gpuBlitRegH = h
+              }
+      let dstRegion =
+            SDLGPUBlitRegion
+              { gpuBlitRegTexture = swapchainTexture,
+                gpuBlitRegMipLevel = 0,
+                gpuBlitRegLayerOrDepthPlane = 0,
+                gpuBlitRegX = 0,
+                gpuBlitRegY = 0,
+                gpuBlitRegW = w, -- Blit to entire swapchain
+                gpuBlitRegH = h
+              }
+      let blitInfo =
+            SDLGPUBlitInfo
+              { gpuBlitInfoSource = srcRegion,
+                gpuBlitInfoDestination = dstRegion,
+                gpuBlitInfoLoadOp = SDL_GPU_LOADOP_DONT_CARE, -- Destination content doesn't matter before blit
+                gpuBlitInfoClearColor = SDLFColor 0 0 0 0, -- Not used
+                gpuBlitInfoFlipMode = SDL_FLIP_NONE,
+                gpuBlitInfoFilter = SDL_GPU_FILTER_LINEAR, -- Linear filter as in C example
+                gpuBlitInfoCycle = False
+              }
+      sdlBlitGPUTexture cmdbuf blitInfo

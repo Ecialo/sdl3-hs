@@ -9,23 +9,19 @@
 -- Copyright   : (c) Kyle Lukaszek, 2025
 -- License     : BSD3
 --
--- Common setup, teardown, and shader loading logic for SDL GPU examples,
--- assuming SDL3 Haskell bindings where:
--- - sdlGetBasePath returns IO (Maybe String) and manages C memory internally.
--- - sdlIOFromFile returns IO (Maybe (Ptr SDLIOStream)).
--- - sdlLoadFile returns IO (Maybe (Ptr (), CSize)), requiring caller to free Ptr.
--- - SDL.free exists and works.
+-- The frame around an example: 'runGPUApp' opens the window, pumps the events and keeps the
+-- frame clock, and the example fills in 'GPUApp'. The 'with…' functions bracket the GPU
+-- objects one frame is made of, and 'loadShader' and friends find the data files.
+-- The module logs through SDL only; it writes nothing to stdout.
 module GPUCommon where
 
-import Control.Exception (IOException, SomeException, bracket, catch, try)
+import Control.Exception (IOException, SomeException, bracket, catch, throwIO, try)
 import Control.Monad (unless, when)
--- Import the function from the auto-generated module
--- For path manipulation (optional but clean)
 
 import Data.Bits ((.&.), (.|.))
 import Data.Functor
 import Data.Maybe (fromMaybe, isJust, isNothing)
-import Data.Word (Word16, Word32, Word8)
+import Data.Word (Word16, Word32, Word64, Word8)
 import Foreign.C.String
 import Foreign.C.Types
 import Foreign.Marshal.Alloc (alloca)
@@ -35,7 +31,7 @@ import Foreign.Ptr (Ptr, castPtr, nullPtr, plusPtr)
 import Foreign.Storable (Storable (..), peek)
 import Paths_sdl3 (getDataFileName)
 import SDL3
-import System.Directory (doesFileExist, getCurrentDirectory)
+import System.Directory (doesFileExist)
 import System.Exit (exitFailure)
 import System.FilePath ((</>))
 
@@ -432,6 +428,157 @@ withContext exampleName windowFlags appAction =
     (maybe (return ()) commonQuit)
     (mapM appAction)
 
+-- | What one frame knows about time.
+data Frame = Frame
+  { frameDelta :: {-# UNPACK #-} !Float,
+    -- ^ Seconds since the previous frame.
+    frameElapsed :: {-# UNPACK #-} !Float
+    -- ^ Seconds since the first frame.
+  }
+
+-- | An example. 'runGPUApp' owns the window, the event loop and the frame clock around it;
+-- the example fills in what to create, draw, handle and release.
+data GPUApp state = GPUApp
+  { appTitle :: String,
+    -- ^ The title of the window, which is 640x480.
+    appWindowFlags :: [SDLWindowFlags],
+    appCreate :: Context -> IO (Maybe state),
+    -- ^ Makes the example's resources. 'Nothing' ends the app with a failure.
+    appRender :: Context -> Frame -> state -> IO (),
+    -- ^ Records one frame.
+    appHandleEvent :: Context -> SDLEvent -> state -> IO Bool,
+    -- ^ An event other than a quit request. 'True' ends the app. Closing the window and the Q
+    -- key end it without asking the example.
+    appRelease :: Context -> state -> IO ()
+    -- ^ Frees what 'appCreate' made. Runs once when the app ends, by quitting or by an exception.
+  }
+
+-- | Runs an example until its window is closed, Q is pressed or 'appHandleEvent' returns
+-- 'True'. Ends the process with 'exitFailure' when SDL, the GPU device, the window or
+-- 'appCreate' fails.
+runGPUApp :: GPUApp state -> IO ()
+runGPUApp app = do
+  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
+  linkedVersion <- sdlGetVersion
+  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
+
+  ran <-
+    withContext (appTitle app) (appWindowFlags app) $ \context ->
+      bracket
+        (appCreate app context)
+        (maybe (return ()) (appRelease app context))
+        $ \case
+          Nothing -> do
+            sdlLog "Failed to create resources."
+            return False
+          Just state -> do
+            sdlLog "Resources created. Press Q to quit."
+            start <- sdlGetPerformanceCounter
+            frequency <- sdlGetPerformanceFrequency
+            eventLoop app context state start frequency start
+            return True
+  -- Nothing: SDL, the device or the window failed, which commonInit has logged.
+  when (ran /= Just True) exitFailure
+
+eventLoop :: GPUApp state -> Context -> state -> Word64 -> Word64 -> Word64 -> IO ()
+eventLoop app context state start frequency lastTime = do
+  now <- sdlGetPerformanceCounter
+  let seconds since = fromIntegral (now - since) / fromIntegral frequency :: Double
+      frame = Frame (realToFrac (seconds lastTime)) (realToFrac (seconds start))
+
+  sdlPumpEvents
+  quit <- pollEvents app context state
+  unless quit $ do
+    appRender app context frame state
+    eventLoop app context state start frequency now
+
+-- | Drains the event queue. 'True' ends the app.
+pollEvents :: GPUApp state -> Context -> state -> IO Bool
+pollEvents app context state =
+  sdlPollEvent >>= \case
+    Nothing -> return False
+    Just event -> case event of
+      SDLEventQuit _ -> sdlLog "Quit event received." >> return True
+      SDLEventKeyboard key
+        | sdlKeyboardDown key && sdlKeyboardScancode key == SDL_SCANCODE_Q -> return True
+      _ -> do
+        quit <- appHandleEvent app context event state
+        if quit then return True else pollEvents app context state
+
+-- | Records one frame: acquires a command buffer, runs the action with it and submits it. A
+-- command buffer the action throws in is cancelled instead, so SDL takes it back.
+withCommandBuffer :: Context -> (SDLGPUCommandBuffer -> IO ()) -> IO ()
+withCommandBuffer Context {contextDevice = device} action = do
+  maybeCmdbuf <- sdlAcquireGPUCommandBuffer device
+  case maybeCmdbuf of
+    Nothing -> sdlGetError >>= sdlLog . ("Failed to acquire a command buffer: " ++)
+    Just cmdbuf -> do
+      recorded <- try (action cmdbuf) :: IO (Either SomeException ())
+      case recorded of
+        Left e -> sdlCancelGPUCommandBuffer cmdbuf >> throwIO e
+        Right () -> do
+          submitted <- sdlSubmitGPUCommandBuffer cmdbuf
+          unless submitted $
+            sdlGetError >>= sdlLog . ("Failed to submit the command buffer: " ++)
+
+-- | Waits for the swapchain texture and hands it to the action with the swapchain's size. The
+-- action is skipped while the window has no texture to draw to, minimized for instance; the
+-- command buffer is still submitted. Not inside a pass.
+withSwapchainTexture :: Context -> SDLGPUCommandBuffer -> (SDLGPUTexture -> Word32 -> Word32 -> IO ()) -> IO ()
+withSwapchainTexture = withAcquiredSwapchainTexture sdlWaitAndAcquireGPUSwapchainTexture
+
+-- | 'withSwapchainTexture' without the wait: the action is skipped while the swapchain is
+-- still presenting the previous frame.
+withSwapchainTextureIfReady :: Context -> SDLGPUCommandBuffer -> (SDLGPUTexture -> Word32 -> Word32 -> IO ()) -> IO ()
+withSwapchainTextureIfReady = withAcquiredSwapchainTexture sdlAcquireGPUSwapchainTexture
+
+withAcquiredSwapchainTexture ::
+  (SDLGPUCommandBuffer -> SDLWindow -> IO (Maybe (SDLGPUTexture, Word32, Word32))) ->
+  Context ->
+  SDLGPUCommandBuffer ->
+  (SDLGPUTexture -> Word32 -> Word32 -> IO ()) ->
+  IO ()
+withAcquiredSwapchainTexture acquire Context {contextWindow = window} cmdbuf action = do
+  maybeSwapchain <- acquire cmdbuf window
+  case maybeSwapchain of
+    Nothing -> return ()
+    Just (texture, width, height) -> action texture width height
+
+-- | A single color target that is cleared to the color before the pass and stored after it.
+clearColorTarget :: SDLGPUTexture -> SDLFColor -> SDLGPUColorTargetInfo
+clearColorTarget texture clearColor =
+  defaultColorTargetInfo
+    { texture = texture,
+      clearColor = clearColor,
+      loadOp = SDL_GPU_LOADOP_CLEAR,
+      storeOp = SDL_GPU_STOREOP_STORE
+    }
+
+-- | Runs the action inside a render pass and ends the pass when the action returns or throws.
+-- Nothing happens when the pass cannot be begun; the reason is logged.
+withRenderPass :: SDLGPUCommandBuffer -> [SDLGPUColorTargetInfo] -> Maybe SDLGPUDepthStencilTargetInfo -> (SDLGPURenderPass -> IO ()) -> IO ()
+withRenderPass cmdbuf colorTargets depthStencil action =
+  bracket (sdlBeginGPURenderPass cmdbuf colorTargets depthStencil) cleanupMaybeRenderPass $ \case
+    Nothing -> sdlGetError >>= sdlLog . ("Failed to begin a render pass: " ++)
+    Just renderPass -> action renderPass
+
+-- | 'withRenderPass' for a compute pass.
+withComputePass :: SDLGPUCommandBuffer -> [SDLGPUStorageTextureReadWriteBinding] -> [SDLGPUStorageBufferReadWriteBinding] -> (SDLGPUComputePass -> IO ()) -> IO ()
+withComputePass cmdbuf textures buffers action =
+  bracket (sdlBeginGPUComputePass cmdbuf textures buffers) cleanupMaybeComputePass $ \case
+    Nothing -> sdlGetError >>= sdlLog . ("Failed to begin a compute pass: " ++)
+    Just pass -> action pass
+
+cleanupMaybeComputePass :: Maybe SDLGPUComputePass -> IO ()
+cleanupMaybeComputePass = maybe (return ()) sdlEndGPUComputePass
+
+-- | 'withRenderPass' for a copy pass.
+withCopyPass :: SDLGPUCommandBuffer -> (SDLGPUCopyPass -> IO ()) -> IO ()
+withCopyPass cmdbuf action =
+  bracket (sdlBeginGPUCopyPass cmdbuf) cleanupCopyPass $ \case
+    Nothing -> sdlGetError >>= sdlLog . ("Failed to begin a copy pass: " ++)
+    Just pass -> action pass
+
 -- | Loads shader code from a file located via Cabal's data-files mechanism.
 loadShader :: SDLGPUDevice -> FilePath -> SDLGPUShaderStage -> SDLGPUShaderCreateInfo -> IO (Maybe SDLGPUShader)
 loadShader device baseFilename stage baseCreateInfo = do
@@ -445,8 +592,6 @@ loadShader device baseFilename stage baseCreateInfo = do
 
   -- Helper to construct the relative path for getDataFileName
   let constructRelativePath fmtDir ext = "Content" </> "Shaders" </> "Compiled" </> fmtDir </> baseFilename ++ "." ++ ext
-  cwd <- getCurrentDirectory
-  putStrLn cwd
   -- Find first supported shader format where the *data file* exists
   maybeFound <-
     findM

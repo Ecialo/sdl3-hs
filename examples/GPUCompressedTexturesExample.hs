@@ -12,23 +12,18 @@
 -- Based on the SDL_gpu_examples/CompressedTextures C example.
 module Main where
 
-import Control.Exception (SomeException, bracket, try)
-import Control.Monad (forM, forM_, unless, void, when)
-import Data.Bits (shiftL, shiftR, (.&.), (.|.))
+import Control.Exception (SomeException, try)
+import Control.Monad (forM, when)
+import Data.Bits (shiftL, (.|.))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Unsafe as BS
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (find)
-import Data.Maybe (isJust, mapMaybe)
-import Data.Word (Word32, Word8)
-import Foreign.Marshal.Alloc (alloca, free, mallocBytes)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.Word (Word32)
 import Foreign.Marshal.Utils (copyBytes)
-import Foreign.Ptr (Ptr, castPtr, nullPtr, plusPtr)
-import Foreign.Storable (peek, poke, sizeOf)
+import Foreign.Ptr (castPtr)
 import GPUCommon
 import Paths_sdl3 (getDataFileName)
 import SDL3
-import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 
 -- | Texture formats to test
@@ -75,7 +70,8 @@ textureFormats =
 -- | Application resources
 data AppResources = AppResources
   { resSrcTextures :: [Maybe SDLGPUTexture], -- Corresponds to textureFormats list
-    resDstTextures :: [Maybe SDLGPUTexture]
+    resDstTextures :: [Maybe SDLGPUTexture],
+    resStateRef :: IORef AppState
   }
 
 -- | State
@@ -87,30 +83,16 @@ data AppState = AppState
 
 -- | main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-  maybeResult <- withContext "SDL3 Haskell GPU CompressedTextures" [] runAppGPU
-  case maybeResult of
-    Nothing -> sdlLog "Application initialization failed." >> exitFailure
-    Just _ -> sdlLog "Application finished successfully." >> exitSuccess
-
--- | runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context@Context {..} = do
-  sdlLog "Base context initialized."
-  bracket
-    (createResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created successfully."
-        sdlLog "Press Left/Right to switch between textures"
-
-        stateRef <- newIORef $ AppState 0 False False
-        eventLoopGPU context resources stateRef
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU CompressedTextures",
+        appWindowFlags = [],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = handleEventGPU,
+        appRelease = releaseResources
+      }
 
 -- | createResources
 createResources :: Context -> IO (Maybe AppResources)
@@ -125,7 +107,7 @@ createResources Context {..} = do
       case maybeCopyPass of
         Nothing -> return Nothing
         Just copyPass -> do
-          results <- forM (zip [0 ..] textureFormats) $ \(i, tf) -> do
+          results <- forM (zip [0 :: Int ..] textureFormats) $ \(_, tf) -> do
             supports <- sdlGPUTextureSupportsFormat contextDevice (fmtEnum tf) SDL_GPU_TEXTURETYPE_2D SDL_GPU_TEXTUREUSAGE_SAMPLER
             if not supports
               then return (Nothing, Nothing)
@@ -233,118 +215,93 @@ createResources Context {..} = do
                       _ -> return (Nothing, Nothing)
 
           sdlEndGPUCopyPass copyPass
-          sdlSubmitGPUCommandBuffer cmdBuf
+          _ <- sdlSubmitGPUCommandBuffer cmdBuf
 
           let (srcs, dsts) = unzip results
-          return $ Just AppResources {resSrcTextures = srcs, resDstTextures = dsts}
+          stateRef <- newIORef $ AppState 0 False False
+          sdlLog "Press Left/Right to switch between textures"
+          return $ Just AppResources {resSrcTextures = srcs, resDstTextures = dsts, resStateRef = stateRef}
 
 -- | Release resources
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
   mapM_ (maybe (return ()) (sdlReleaseGPUTexture contextDevice)) resSrcTextures
   mapM_ (maybe (return ()) (sdlReleaseGPUTexture contextDevice)) resDstTextures
 
--- | Event Loop
-eventLoopGPU :: Context -> AppResources -> IORef AppState -> IO ()
-eventLoopGPU context resources stateRef = do
-  sdlPumpEvents
-  shouldQuit <- processEventsGPU stateRef
-  unless shouldQuit $ do
-    renderFrameGPU context resources stateRef
-    eventLoopGPU context resources stateRef
+-- | Handle Events
+handleEventGPU :: Context -> SDLEvent -> AppResources -> IO Bool
+handleEventGPU _ event AppResources {..} = case event of
+  SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ sc _ _ _ down _) -> do
+    AppState {..} <- readIORef resStateRef
+    let newLeft = down && sc == SDL_SCANCODE_LEFT
+    let newRight = down && sc == SDL_SCANCODE_RIGHT
+    let changedLeft = newLeft && not stLeftPressed
+    let changedRight = newRight && not stRightPressed
 
--- | Process Events
-processEventsGPU :: IORef AppState -> IO Bool
-processEventsGPU stateRef = go
-  where
-    go =
-      sdlPollEvent >>= \case
-        Nothing -> return False
-        Just event -> case event of
-          SDLEventQuit _ -> sdlLog "Quit." >> return True
-          SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ sc _ _ _ down _) -> do
-            AppState {..} <- readIORef stateRef
-            let newLeft = down && sc == SDL_SCANCODE_LEFT
-            let newRight = down && sc == SDL_SCANCODE_RIGHT
-            let changedLeft = newLeft && not stLeftPressed
-            let changedRight = newRight && not stRightPressed
+    when changedLeft $ do
+      let len = length textureFormats
+      let newIdx = (stCurrentIndex - 1 + len) `rem` len
+      modifyIORef' resStateRef $ \s -> s {stCurrentIndex = newIdx}
+      logState newIdx
 
-            when changedLeft $ do
-              let len = length textureFormats
-              let newIdx = (stCurrentIndex - 1 + len) `rem` len
-              modifyIORef' stateRef $ \s -> s {stCurrentIndex = newIdx}
-              logState stateRef newIdx
+    when changedRight $ do
+      let len = length textureFormats
+      let newIdx = (stCurrentIndex + 1) `rem` len
+      modifyIORef' resStateRef $ \s -> s {stCurrentIndex = newIdx}
+      logState newIdx
 
-            when changedRight $ do
-              let len = length textureFormats
-              let newIdx = (stCurrentIndex + 1) `rem` len
-              modifyIORef' stateRef $ \s -> s {stCurrentIndex = newIdx}
-              logState stateRef newIdx
+    modifyIORef' resStateRef $ \s -> s {stLeftPressed = newLeft, stRightPressed = newRight}
+    return False
+  _ -> return False
 
-            modifyIORef' stateRef $ \s -> s {stLeftPressed = newLeft, stRightPressed = newRight}
-
-            if down && sc == SDL_SCANCODE_Q then return True else go
-          _ -> go
-
-    logState ref idx = do
-      let info = textureFormats !! idx
-      sdlLog $ "Switched to: " ++ fmtName info
+logState :: Int -> IO ()
+logState idx = do
+  let info = textureFormats !! idx
+  sdlLog $ "Switched to: " ++ fmtName info
 
 -- | Render Frame
-renderFrameGPU :: Context -> AppResources -> IORef AppState -> IO ()
-renderFrameGPU Context {..} AppResources {..} stateRef = do
-  AppState {..} <- readIORef stateRef
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context@Context {} _ AppResources {..} = do
+  AppState {..} <- readIORef resStateRef
   let currentSrc = resSrcTextures !! stCurrentIndex
       currentDst = resDstTextures !! stCurrentIndex
 
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> return ()
-    Just cmdbuf -> do
-      maybeSwapResult <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapResult of
-        Nothing -> void $ sdlSubmitGPUCommandBuffer cmdbuf
-        Just (swapchainTexture, _, _) -> do
-          case (currentSrc, currentDst) of
-            (Just src, Just dst) -> do
-              -- Blit both
-              -- Clear first? Blit can clear?
-              -- C example:
-              -- .clear_color = {1,1,1,1}, .load_op = CLEAR for the FIRST blit (Source)
-              -- Then Dst blit uses default (LOAD) implicitly? Or sets it?
-              -- C Example sets clear_color in SDLGPUBlitInfo for Source?
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture _ _ ->
+      case (currentSrc, currentDst) of
+        (Just src, Just dst) -> do
+          -- Blit both
+          -- Clear first? Blit can clear?
+          -- C example:
+          -- .clear_color = {1,1,1,1}, .load_op = CLEAR for the FIRST blit (Source)
+          -- Then Dst blit uses default (LOAD) implicitly? Or sets it?
+          -- C Example sets clear_color in SDLGPUBlitInfo for Source?
 
-              let mkBlitInfo s d x w h loadOp =
-                    SDLGPUBlitInfo
-                      { gpuBlitInfoSource = SDLGPUBlitRegion s 0 0 0 0 w h,
-                        gpuBlitInfoDestination = SDLGPUBlitRegion d 0 0 x 0 w h,
-                        gpuBlitInfoLoadOp = loadOp,
-                        gpuBlitInfoClearColor = SDLFColor 1 1 1 1,
-                        gpuBlitInfoFlipMode = SDL_FLIP_NONE,
-                        gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST,
-                        gpuBlitInfoCycle = False
-                      }
+          let mkBlitInfo s d x w h loadOp =
+                SDLGPUBlitInfo
+                  { gpuBlitInfoSource = SDLGPUBlitRegion s 0 0 0 0 w h,
+                    gpuBlitInfoDestination = SDLGPUBlitRegion d 0 0 x 0 w h,
+                    gpuBlitInfoLoadOp = loadOp,
+                    gpuBlitInfoClearColor = SDLFColor 1 1 1 1,
+                    gpuBlitInfoFlipMode = SDL_FLIP_NONE,
+                    gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST,
+                    gpuBlitInfoCycle = False
+                  }
 
-              -- Blit Source
-              sdlBlitGPUTexture cmdbuf (mkBlitInfo src swapchainTexture 0 256 256 SDL_GPU_LOADOP_CLEAR)
+          -- Blit Source
+          sdlBlitGPUTexture cmdbuf (mkBlitInfo src swapchainTexture 0 256 256 SDL_GPU_LOADOP_CLEAR)
 
-              -- Blit Dest
-              sdlBlitGPUTexture cmdbuf (mkBlitInfo dst swapchainTexture 384 256 256 SDL_GPU_LOADOP_LOAD)
-            _ -> do
-              -- Clear screen if texture invalid
-              let colorTarget =
-                    defaultColorTargetInfo
-                      { texture = swapchainTexture,
-                        loadOp = SDL_GPU_LOADOP_CLEAR,
-                        clearColor = SDLFColor 1 1 1 1
-                      }
-              maybeRp <- sdlBeginGPURenderPass cmdbuf [colorTarget] Nothing
-              case maybeRp of
-                Just rp -> sdlEndGPURenderPass rp
-                Nothing -> return ()
-
-          sdlSubmitGPUCommandBuffer cmdbuf >> return ()
+          -- Blit Dest
+          sdlBlitGPUTexture cmdbuf (mkBlitInfo dst swapchainTexture 384 256 256 SDL_GPU_LOADOP_LOAD)
+        _ -> do
+          -- Clear screen if texture invalid
+          let colorTarget =
+                defaultColorTargetInfo
+                  { texture = swapchainTexture,
+                    loadOp = SDL_GPU_LOADOP_CLEAR,
+                    clearColor = SDLFColor 1 1 1 1
+                  }
+          withRenderPass cmdbuf [colorTarget] Nothing $ \_ -> return ()
 
 -- | Loaders
 loadDDS :: FilePath -> BS.ByteString -> IO (Maybe (Int, Int, BS.ByteString))
@@ -386,7 +343,7 @@ loadDDS _ bs = do
 
           let height = getW32 12
               width = getW32 16
-              pitch = getW32 20
+              _pitch = getW32 20
 
               -- Check DX10 header
               -- ddspf at offset 76 (within header) -> 4+76 = 80
@@ -427,7 +384,7 @@ loadASTC _ bs = do
         else do
           let blockX = BS.index bs 4
               blockY = BS.index bs 5
-              blockZ = BS.index bs 6
+              _blockZ = BS.index bs 6
 
               getDim off =
                 (fromIntegral (BS.index bs off) :: Int)
@@ -436,7 +393,7 @@ loadASTC _ bs = do
 
               dimX = getDim 7
               dimY = getDim 10
-              dimZ = getDim 13
+              _dimZ = getDim 13
 
               -- Calculate size?
               -- block_count_x = (dimX + blockX - 1) / blockX
@@ -445,7 +402,7 @@ loadASTC _ bs = do
 
               bcX = (dimX + fromIntegral blockX - 1) `div` fromIntegral blockX
               bcY = (dimY + fromIntegral blockY - 1) `div` fromIntegral blockY
-              size = bcX * bcY * 16
+              _size = bcX * bcY * 16
 
               dataBytes = BS.drop 16 bs
 

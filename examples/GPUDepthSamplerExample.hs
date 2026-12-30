@@ -17,20 +17,18 @@
 module Main where
 
 import Control.Exception (bracket)
-import Control.Monad (unless, void, when)
+import Control.Monad (when)
 import Data.Bits ((.|.))
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust)
-import Data.Word (Word16, Word32, Word64, Word8)
+import Data.Word (Word16, Word32, Word8)
 import Foreign.Marshal.Alloc (alloca)
 import Foreign.Marshal.Array (pokeArray)
-import Foreign.Ptr (Ptr, castPtr, nullPtr, plusPtr)
-import Foreign.Storable (peek, poke, sizeOf)
+import Foreign.Ptr (castPtr, plusPtr)
+import Foreign.Storable (peek, poke)
 import GPUCommon
 import Linear hiding (transpose)
 import qualified Linear
-import SDL3 hiding (cos, pi, sin)
-import System.Exit (exitFailure, exitSuccess)
+import SDL3 hiding (cos, sin)
 import System.IO.Unsafe (unsafePerformIO)
 
 -- | Application resources
@@ -62,30 +60,16 @@ data PositionColorVertex = PositionColorVertex
 
 -- | main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-  maybeResult <- withContext "SDL3 Haskell GPU Depth Sampler" [] runAppGPU
-  case maybeResult of
-    Nothing -> sdlLog "Application initialization failed." >> exitFailure
-    Just _ -> sdlLog "Application finished successfully." >> exitSuccess
-
--- | runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context@Context {..} = do
-  sdlLog "Base context initialized."
-  bracket
-    (createResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created successfully."
-        timeRef <- newIORef (0.0 :: Float)
-        startTime <- sdlGetPerformanceCounter
-        freq <- sdlGetPerformanceFrequency
-        eventLoopGPU context resources timeRef startTime freq
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU Depth Sampler",
+        appWindowFlags = [],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = \_ _ _ -> return False,
+        appRelease = releaseResources
+      }
 
 -- | createResources
 createResources :: Context -> IO (Maybe AppResources)
@@ -474,18 +458,14 @@ uploadBufferData device sceneVB sceneIB effectVB effectIB = do
 
     castWord32ToFloat :: Word32 -> Float
     castWord32ToFloat w =
-      let ptr = castPtr (plusPtr nullPtr 0) :: Ptr Float
-       in unsafePerformIO $ do
-            alloca $ \p -> do
-              poke (castPtr p) w
-              peek p
-      where
-        nullPtr = castPtr (plusPtr nullPtr 0)
+      unsafePerformIO $ do
+        alloca $ \p -> do
+          poke (castPtr p) w
+          peek p
 
 -- | releaseResources
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
   sdlLog "--> Releasing AppResources..."
   sdlReleaseGPUGraphicsPipeline contextDevice resScenePipeline
   sdlReleaseGPUGraphicsPipeline contextDevice resEffectPipeline
@@ -498,123 +478,65 @@ releaseResources Context {..} (Just AppResources {..}) = do
   sdlReleaseGPUSampler contextDevice resEffectSampler
   sdlLog "<-- AppResources Released."
 
--- | eventLoopGPU
-eventLoopGPU :: Context -> AppResources -> IORef Float -> Word64 -> Word64 -> IO ()
-eventLoopGPU context resources timeRef lastTime freq = do
-  currentTime <- sdlGetPerformanceCounter
-  let dt = fromIntegral (currentTime - lastTime) / fromIntegral freq :: Float
-  modifyIORef' timeRef (+ dt)
-
-  sdlPumpEvents
-  shouldQuit <- processEventsGPU
-  unless shouldQuit $ do
-    renderFrameGPU context resources timeRef
-    eventLoopGPU context resources timeRef currentTime freq
-
--- | processEventsGPU
-processEventsGPU :: IO Bool
-processEventsGPU = go
-  where
-    go =
-      sdlPollEvent >>= \case
-        Nothing -> return False
-        Just event -> case event of
-          SDLEventQuit _ -> sdlLog "Quit." >> return True
-          SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ sc _ _ _ down _)
-            | down && sc == SDL_SCANCODE_Q -> return True
-            | otherwise -> go
-          _ -> go
-
 -- | renderFrameGPU
-renderFrameGPU :: Context -> AppResources -> IORef Float -> IO ()
-renderFrameGPU Context {..} AppResources {..} timeRef = do
-  t <- readIORef timeRef
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context@Context {} frame AppResources {..} =
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture _ _ -> do
+      let t = frameElapsed frame
 
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer."
-    Just cmdbuf -> do
-      maybeSwapResult <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapResult of
-        Nothing -> void $ sdlSubmitGPUCommandBuffer cmdbuf
-        Just (swapchainTexture, _, _) -> do
-          -- Scene pass: render cube to off-screen textures
-          let nearPlane = 20.0 :: Float
-              farPlane = 60.0 :: Float
-              fovRadians = 75.0 * Prelude.pi / 180.0 :: Float
-              aspectRatio = fromIntegral resSceneWidth / fromIntegral resSceneHeight :: Float
-              proj = perspective fovRadians aspectRatio nearPlane farPlane :: M44 Float
-              camX = cos t * 30
-              camZ = sin t * 30
-              eye = V3 camX 30 camZ :: V3 Float
-              center = V3 0 0 0 :: V3 Float
-              up = V3 0 1 0 :: V3 Float
-              view = lookAt eye center up :: M44 Float
-              viewProjRaw = proj !*! view :: M44 Float
-              viewProj = Linear.transpose viewProjRaw
+      -- Scene pass: render cube to off-screen textures
+      let nearPlane = 20.0 :: Float
+          farPlane = 60.0 :: Float
+          fovRadians = 75.0 * Prelude.pi / 180.0 :: Float
+          aspectRatio = fromIntegral resSceneWidth / fromIntegral resSceneHeight :: Float
+          proj = perspective fovRadians aspectRatio nearPlane farPlane :: M44 Float
+          camX = cos t * 30
+          camZ = sin t * 30
+          eye = V3 camX 30 camZ :: V3 Float
+          center = V3 0 0 0 :: V3 Float
+          up = V3 0 1 0 :: V3 Float
+          view = lookAt eye center up :: M44 Float
+          viewProjRaw = proj !*! view :: M44 Float
+          viewProj = Linear.transpose viewProjRaw
 
-          -- Push MVP uniform
-          sdlPushGPUVertexUniformData cmdbuf 0 viewProj
+      -- Push MVP uniform
+      sdlPushGPUVertexUniformData cmdbuf 0 viewProj
 
-          -- Push near/far planes for depth linearization
-          let depthParams = V2 nearPlane farPlane :: V2 Float
-          sdlPushGPUFragmentUniformData cmdbuf 0 depthParams
+      -- Push near/far planes for depth linearization
+      let depthParams = V2 nearPlane farPlane :: V2 Float
+      sdlPushGPUFragmentUniformData cmdbuf 0 depthParams
 
-          -- Scene render pass
-          let sceneColorTarget =
-                defaultColorTargetInfo
-                  { texture = resSceneColorTexture,
-                    loadOp = SDL_GPU_LOADOP_CLEAR,
-                    storeOp = SDL_GPU_STOREOP_STORE,
-                    clearColor = SDLFColor 0 0 0 0
-                  }
-          let sceneDepthTarget =
-                SDLGPUDepthStencilTargetInfo
-                  { depthStencilTexture = resSceneDepthTexture,
-                    depthStencilClearDepth = 1.0,
-                    depthStencilLoadOp = SDL_GPU_LOADOP_CLEAR,
-                    depthStencilStoreOp = SDL_GPU_STOREOP_STORE,
-                    depthStencilStencilLoadOp = SDL_GPU_LOADOP_CLEAR,
-                    depthStencilStencilStoreOp = SDL_GPU_STOREOP_STORE,
-                    depthStencilCycle = True,
-                    depthStencilClearStencil = 0,
-                    depthMipLevel = 0,
-                    depthLayer = 0
-                  }
+      -- Scene render pass
+      let sceneDepthTarget =
+            SDLGPUDepthStencilTargetInfo
+              { depthStencilTexture = resSceneDepthTexture,
+                depthStencilClearDepth = 1.0,
+                depthStencilLoadOp = SDL_GPU_LOADOP_CLEAR,
+                depthStencilStoreOp = SDL_GPU_STOREOP_STORE,
+                depthStencilStencilLoadOp = SDL_GPU_LOADOP_CLEAR,
+                depthStencilStencilStoreOp = SDL_GPU_STOREOP_STORE,
+                depthStencilCycle = True,
+                depthStencilClearStencil = 0,
+                depthMipLevel = 0,
+                depthLayer = 0
+              }
 
-          maybeSceneRp <- sdlBeginGPURenderPass cmdbuf [sceneColorTarget] (Just sceneDepthTarget)
-          case maybeSceneRp of
-            Nothing -> return ()
-            Just sceneRp -> do
-              sdlBindGPUGraphicsPipeline sceneRp resScenePipeline
-              sdlBindGPUVertexBuffers sceneRp 0 [SDLGPUBufferBinding resSceneVertexBuffer 0]
-              sdlBindGPUIndexBuffer sceneRp (SDLGPUBufferBinding resSceneIndexBuffer 0) SDL_GPU_INDEXELEMENTSIZE_16BIT
-              sdlDrawGPUIndexedPrimitives sceneRp 36 1 0 0 0
-              sdlEndGPURenderPass sceneRp
+      withRenderPass cmdbuf [clearColorTarget resSceneColorTexture (SDLFColor 0 0 0 0)] (Just sceneDepthTarget) $ \sceneRp -> do
+        sdlBindGPUGraphicsPipeline sceneRp resScenePipeline
+        sdlBindGPUVertexBuffers sceneRp 0 [SDLGPUBufferBinding resSceneVertexBuffer 0]
+        sdlBindGPUIndexBuffer sceneRp (SDLGPUBufferBinding resSceneIndexBuffer 0) SDL_GPU_INDEXELEMENTSIZE_16BIT
+        sdlDrawGPUIndexedPrimitives sceneRp 36 1 0 0 0
 
-          -- Effect pass: sample color/depth and draw outline effect
-          let effectColorTarget =
-                defaultColorTargetInfo
-                  { texture = swapchainTexture,
-                    loadOp = SDL_GPU_LOADOP_CLEAR,
-                    storeOp = SDL_GPU_STOREOP_STORE,
-                    clearColor = SDLFColor 0.2 0.5 0.4 1
-                  }
-
-          maybeEffectRp <- sdlBeginGPURenderPass cmdbuf [effectColorTarget] Nothing
-          case maybeEffectRp of
-            Nothing -> return ()
-            Just effectRp -> do
-              sdlBindGPUGraphicsPipeline effectRp resEffectPipeline
-              sdlBindGPUVertexBuffers effectRp 0 [SDLGPUBufferBinding resEffectVertexBuffer 0]
-              sdlBindGPUIndexBuffer effectRp (SDLGPUBufferBinding resEffectIndexBuffer 0) SDL_GPU_INDEXELEMENTSIZE_16BIT
-              sdlBindGPUFragmentSamplers
-                effectRp
-                0
-                [ SDLGPUTextureSamplerBinding resSceneColorTexture resEffectSampler,
-                  SDLGPUTextureSamplerBinding resSceneDepthTexture resEffectSampler
-                ]
-              sdlDrawGPUIndexedPrimitives effectRp 6 1 0 0 0
-              sdlEndGPURenderPass effectRp
-
-          void $ sdlSubmitGPUCommandBuffer cmdbuf
+      -- Effect pass: sample color/depth and draw outline effect
+      withRenderPass cmdbuf [clearColorTarget swapchainTexture (SDLFColor 0.2 0.5 0.4 1)] Nothing $ \effectRp -> do
+        sdlBindGPUGraphicsPipeline effectRp resEffectPipeline
+        sdlBindGPUVertexBuffers effectRp 0 [SDLGPUBufferBinding resEffectVertexBuffer 0]
+        sdlBindGPUIndexBuffer effectRp (SDLGPUBufferBinding resEffectIndexBuffer 0) SDL_GPU_INDEXELEMENTSIZE_16BIT
+        sdlBindGPUFragmentSamplers
+          effectRp
+          0
+          [ SDLGPUTextureSamplerBinding resSceneColorTexture resEffectSampler,
+            SDLGPUTextureSamplerBinding resSceneDepthTexture resEffectSampler
+          ]
+        sdlDrawGPUIndexedPrimitives effectRp 6 1 0 0 0

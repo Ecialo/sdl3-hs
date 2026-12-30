@@ -23,22 +23,17 @@
 -- |
 module Main where
 
-import Control.Exception (bracket, bracketOnError, finally)
-import Control.Monad (unless, void, when, (>=>))
--- Only for shouldQuitRef
-
-import Data.Bits ((.|.))
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
-import Data.Maybe (catMaybes, fromJust, fromMaybe, isJust, isNothing)
-import Data.Word (Word16, Word32, Word64)
-import Foreign.C.Types (CFloat, CSize, CUInt)
-import Foreign.Marshal.Array (pokeArray, withArray)
-import Foreign.Marshal.Utils (copyBytes, with)
-import Foreign.Ptr (Ptr, castPtr, nullPtr, plusPtr)
-import Foreign.Storable (peek, poke, pokeByteOff, sizeOf)
+import Control.Exception (bracket, bracketOnError)
+import Control.Monad (when)
+import Data.Maybe (fromJust, isJust)
+import Data.Word (Word16, Word32)
+import Foreign.C.Types (CFloat)
+import Foreign.Marshal.Array (pokeArray)
+import Foreign.Marshal.Utils (copyBytes)
+import Foreign.Ptr (castPtr, plusPtr)
+import Foreign.Storable (peek, sizeOf)
 import GPUCommon
 import SDL3
-import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 
 -- Vertex Data for Left Quad (maps to ravioli.bmp)
@@ -81,32 +76,20 @@ data AppResources = AppResources
 
 -- main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-  maybeResult <- withContext "SDL3 Haskell GPU Copy Consistency" [] runAppGPU
-  case maybeResult of
-    Nothing -> sdlLog "Application initialization failed." >> exitFailure
-    Just _ -> sdlLog "Application finished successfully." >> exitSuccess
-
--- runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context = do
-  -- context is in scope here
-  sdlLog "Base context initialized."
-  bracket
-    (createResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created successfully."
-        eventLoopGPU context resources
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU Copy Consistency",
+        appWindowFlags = [],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = \_ _ _ -> return False,
+        appRelease = releaseResources
+      }
 
 -- createResources
 createResources :: Context -> IO (Maybe AppResources)
-createResources context@Context {..} = do
+createResources Context {..} = do
   sdlLog "--- Beginning Resource Creation ---"
 
   -- 1. Load Shaders (TexturedQuad.vert, TexturedQuad.frag)
@@ -147,14 +130,14 @@ createResources context@Context {..} = do
           maybeSampler <- sdlCreateGPUSampler contextDevice samplerCI
 
           -- 6. Create Buffers
-          (_, lvbSizeC, lvbSizeW32) <- calculateBufferDataSize leftVertexData "LeftVB"
+          (_, _, lvbSizeW32) <- calculateBufferDataSize leftVertexData "LeftVB"
           maybeLVB <- createGPUBuffer contextDevice SDL_GPU_BUFFERUSAGE_VERTEX lvbSizeW32 "LeftVertexBuffer"
-          (_, rvbSizeC, rvbSizeW32) <- calculateBufferDataSize rightVertexData "RightVB"
+          (_, _, rvbSizeW32) <- calculateBufferDataSize rightVertexData "RightVB"
           maybeRVB <- createGPUBuffer contextDevice SDL_GPU_BUFFERUSAGE_VERTEX rvbSizeW32 "RightVertexBuffer"
           -- Active VB size matches source VBs
           maybeActiveVB <- createGPUBuffer contextDevice SDL_GPU_BUFFERUSAGE_VERTEX lvbSizeW32 "ActiveVertexBuffer"
 
-          (_, ibSizeC, ibSizeW32) <- calculateBufferDataSize indexData "Index"
+          (_, _, ibSizeW32) <- calculateBufferDataSize indexData "Index"
           maybeIB <- createGPUBuffer contextDevice SDL_GPU_BUFFERUSAGE_INDEX ibSizeW32 "IndexBuffer"
 
           -- Upload initial data
@@ -282,9 +265,8 @@ createDrawPipeline dev win vertShader fragShader = do
           }
   sdlCreateGPUGraphicsPipeline dev pipelineCI
 
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
   sdlLog "--> Releasing AppResources..."
   sdlReleaseGPUGraphicsPipeline contextDevice resPipeline
   sdlReleaseGPUBuffer contextDevice resVertexBuffer
@@ -297,77 +279,33 @@ releaseResources Context {..} (Just AppResources {..}) = do
   sdlReleaseGPUSampler contextDevice resSampler
   sdlLog "<-- AppResources Released."
 
-eventLoopGPU :: Context -> AppResources -> IO ()
-eventLoopGPU context resources = do
-  sdlPumpEvents
-  shouldQuitRef <- newIORef False
-  processEventsGPU shouldQuitRef
-  shouldQuit <- readIORef shouldQuitRef
-  unless shouldQuit $ renderFrameGPU context resources >> eventLoopGPU context resources
-
-processEventsGPU :: IORef Bool -> IO ()
-processEventsGPU sr = sdlPollEvent >>= maybe (pure ()) (handleEventGPU >=> \q -> when q (writeIORef sr True) >> processEventsGPU sr)
-
-handleEventGPU :: SDLEvent -> IO Bool
-handleEventGPU (SDLEventQuit _) = sdlLog "Quit." >> return True
-handleEventGPU (SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ sc _ _ _ d _)) | d && sc == SDL_SCANCODE_Q = return True
-handleEventGPU _ = return False
-
 -- renderFrameGPU
-renderFrameGPU :: Context -> AppResources -> IO ()
-renderFrameGPU Context {..} AppResources {..} = do
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer."
-    Just cmdbuf -> do
-      maybeSwapResult <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapResult of
-        Nothing -> void (sdlSubmitGPUCommandBuffer cmdbuf `finally` pure ())
-        Just (swapchainTexture, _, _) -> do
-          let colorTargetInfoClear =
-                defaultColorTargetInfo
-                  { texture = swapchainTexture,
-                    loadOp = SDL_GPU_LOADOP_CLEAR,
-                    storeOp = SDL_GPU_STOREOP_STORE,
-                    clearColor = SDLFColor 0 0 0 1
-                  }
-          let colorTargetInfoLoad = colorTargetInfoClear {loadOp = SDL_GPU_LOADOP_LOAD}
-          let lvbSize = fromIntegral (sizeOf (head leftVertexData) * length leftVertexData) :: Word32
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context@Context {} _ AppResources {..} =
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture _ _ -> do
+      let colorTargetInfoLoad = (clearColorTarget swapchainTexture (SDLFColor 0 0 0 1)) {loadOp = SDL_GPU_LOADOP_LOAD}
+      let lvbSize = fromIntegral (sizeOf (undefined :: PositionTextureVertex) * length leftVertexData) :: Word32
 
-          -- Common bindings for render pass
-          let bindCommonResources renderPass = do
-                sdlBindGPUGraphicsPipeline renderPass resPipeline
-                sdlBindGPUVertexBuffers renderPass 0 [SDLGPUBufferBinding resVertexBuffer 0]
-                sdlBindGPUIndexBuffer renderPass (SDLGPUBufferBinding resIndexBuffer 0) SDL_GPU_INDEXELEMENTSIZE_16BIT
-                sdlBindGPUFragmentSamplers renderPass 0 [SDLGPUTextureSamplerBinding resTexture resSampler]
+      -- Common bindings for render pass
+      let bindCommonResources renderPass = do
+            sdlBindGPUGraphicsPipeline renderPass resPipeline
+            sdlBindGPUVertexBuffers renderPass 0 [SDLGPUBufferBinding resVertexBuffer 0]
+            sdlBindGPUIndexBuffer renderPass (SDLGPUBufferBinding resIndexBuffer 0) SDL_GPU_INDEXELEMENTSIZE_16BIT
+            sdlBindGPUFragmentSamplers renderPass 0 [SDLGPUTextureSamplerBinding resTexture resSampler]
 
-          -- Copy left-side resources & Draw
-          mCopyPassL <- sdlBeginGPUCopyPass cmdbuf
-          case mCopyPassL of
-            Nothing -> sdlLog "Failed to begin copy pass for left side."
-            Just cpL -> do
-              sdlCopyGPUBufferToBuffer cpL (SDLGPUBufferLocation resLeftVertexBuffer 0) (SDLGPUBufferLocation resVertexBuffer 0) lvbSize False
-              sdlCopyGPUTextureToTexture cpL (SDLGPUTextureLocation resLeftTexture 0 0 0 0 0) (SDLGPUTextureLocation resTexture 0 0 0 0 0) 16 16 1 False
-              sdlEndGPUCopyPass cpL
+      -- Copy left-side resources & Draw
+      withCopyPass cmdbuf $ \cpL -> do
+        sdlCopyGPUBufferToBuffer cpL (SDLGPUBufferLocation resLeftVertexBuffer 0) (SDLGPUBufferLocation resVertexBuffer 0) lvbSize False
+        sdlCopyGPUTextureToTexture cpL (SDLGPUTextureLocation resLeftTexture 0 0 0 0 0) (SDLGPUTextureLocation resTexture 0 0 0 0 0) 16 16 1 False
 
-          mRenderPassL <- sdlBeginGPURenderPass cmdbuf [colorTargetInfoClear] Nothing
-          case mRenderPassL of
-            Nothing -> sdlLog "Failed to begin render pass for left side."
-            Just rpL -> bindCommonResources rpL >> sdlDrawGPUIndexedPrimitives rpL 6 1 0 0 0 >> sdlEndGPURenderPass rpL
+      withRenderPass cmdbuf [clearColorTarget swapchainTexture (SDLFColor 0 0 0 1)] Nothing $ \rpL ->
+        bindCommonResources rpL >> sdlDrawGPUIndexedPrimitives rpL 6 1 0 0 0
 
-          -- Copy right-side resources & Draw
-          mCopyPassR <- sdlBeginGPUCopyPass cmdbuf
-          case mCopyPassR of
-            Nothing -> sdlLog "Failed to begin copy pass for right side."
-            Just cpR -> do
-              sdlCopyGPUBufferToBuffer cpR (SDLGPUBufferLocation resRightVertexBuffer 0) (SDLGPUBufferLocation resVertexBuffer 0) lvbSize False -- Assuming RVB is same size
-              sdlCopyGPUTextureToTexture cpR (SDLGPUTextureLocation resRightTexture 0 0 0 0 0) (SDLGPUTextureLocation resTexture 0 0 0 0 0) 16 16 1 False
-              sdlEndGPUCopyPass cpR
+      -- Copy right-side resources & Draw
+      withCopyPass cmdbuf $ \cpR -> do
+        sdlCopyGPUBufferToBuffer cpR (SDLGPUBufferLocation resRightVertexBuffer 0) (SDLGPUBufferLocation resVertexBuffer 0) lvbSize False -- Assuming RVB is same size
+        sdlCopyGPUTextureToTexture cpR (SDLGPUTextureLocation resRightTexture 0 0 0 0 0) (SDLGPUTextureLocation resTexture 0 0 0 0 0) 16 16 1 False
 
-          mRenderPassR <- sdlBeginGPURenderPass cmdbuf [colorTargetInfoLoad] Nothing -- Load existing content
-          case mRenderPassR of
-            Nothing -> sdlLog "Failed to begin render pass for right side."
-            Just rpR -> bindCommonResources rpR >> sdlDrawGPUIndexedPrimitives rpR 6 1 0 0 0 >> sdlEndGPURenderPass rpR
-
-          submitted <- sdlSubmitGPUCommandBuffer cmdbuf
-          unless submitted $ sdlGetError >>= sdlLog . ("Submit failed: " ++)
+      withRenderPass cmdbuf [colorTargetInfoLoad] Nothing $ \rpR -> -- Load existing content
+        bindCommonResources rpR >> sdlDrawGPUIndexedPrimitives rpR 6 1 0 0 0

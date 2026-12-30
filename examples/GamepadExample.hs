@@ -4,6 +4,7 @@ import Control.Concurrent (threadDelay)
 import Control.Monad
 import Data.Char (chr)
 import Data.Word (Word16)
+import ExampleCommon
 import SDL3 hiding (abs)
 import System.Exit (exitFailure, exitSuccess)
 
@@ -182,18 +183,3 @@ showHex n = pad 4 (showHex' n)
 
     pad :: Int -> String -> String
     pad n' s = replicate (n' - length s) '0' ++ s
-
--- Helper function to print subsystem names
-printSubsystem :: SDLInitFlags -> IO ()
-printSubsystem flag =
-  sdlLog $
-    "  - " ++ case flag of
-      SDL_INIT_AUDIO -> "Audio"
-      SDL_INIT_VIDEO -> "Video"
-      SDL_INIT_JOYSTICK -> "Joystick"
-      SDL_INIT_HAPTIC -> "Haptic"
-      SDL_INIT_GAMEPAD -> "Gamepad"
-      SDL_INIT_EVENTS -> "Events"
-      SDL_INIT_SENSOR -> "Sensor"
-      SDL_INIT_CAMERA -> "Camera"
-      _ -> "Unknown subsystem"

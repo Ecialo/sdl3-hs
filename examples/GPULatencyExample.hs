@@ -28,16 +28,15 @@
 module Main where
 
 import Control.Exception (bracket)
-import Control.Monad (unless, void, when)
+import Control.Monad (void, when)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
-import Data.Maybe (fromJust, isJust, isNothing)
+import Data.Maybe (isJust)
 import Data.Word (Word32)
 import Foreign.Marshal.Utils (copyBytes)
-import Foreign.Ptr (Ptr, castPtr, nullPtr)
+import Foreign.Ptr (castPtr)
 import Foreign.Storable (peek)
 import GPUCommon
 import SDL3
-import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 
 -- | Application state
@@ -51,9 +50,9 @@ data AppState = AppState
 
 -- | Application resources
 data AppResources = AppResources
-  { resLagTexture :: SDLGPUTexture
+  { resLagTexture :: SDLGPUTexture,
+    resStateRef :: IORef AppState -- Cursor capture, frames in flight, fullscreen state
   }
-  deriving (Show)
 
 -- | Initial application state
 initialState :: AppState
@@ -67,31 +66,16 @@ initialState =
 
 -- | main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-  maybeResult <- withContext "SDL3 Haskell GPU Latency Test" [] runAppGPU
-  case maybeResult of
-    Nothing -> sdlLog "Application initialization failed." >> exitFailure
-    Just _ -> sdlLog "Application finished successfully." >> exitSuccess
-
--- | runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context@Context {..} = do
-  sdlLog "Base context initialized."
-  bracket
-    (createResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created successfully."
-        printInstructions
-        stateRef <- newIORef initialState
-        -- Set initial frames in flight
-        void $ sdlSetGPUAllowedFramesInFlight contextDevice 2
-        eventLoopGPU context resources stateRef
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU Latency Test",
+        appWindowFlags = [],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = handleEventGPU,
+        appRelease = releaseResources
+      }
 
 -- | Print latency test instructions
 printInstructions :: IO ()
@@ -202,126 +186,92 @@ createResources Context {..} = do
           if uploadSuccess
             then do
               sdlLog "--- Resource Creation and Upload Successful ---"
-              return $ Just AppResources {resLagTexture = lagTexture}
+              stateRef <- newIORef initialState
+              printInstructions
+              -- Set initial frames in flight
+              void $ sdlSetGPUAllowedFramesInFlight contextDevice 2
+              return $ Just AppResources {resLagTexture = lagTexture, resStateRef = stateRef}
             else do
               sdlLog "!!! Failed to upload lag texture."
               sdlReleaseGPUTexture contextDevice lagTexture
               return Nothing
 
 -- | releaseResources
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
   sdlLog "--> Releasing AppResources..."
   sdlReleaseGPUTexture contextDevice resLagTexture
   sdlLog "<-- AppResources Released."
 
--- | eventLoopGPU
-eventLoopGPU :: Context -> AppResources -> IORef AppState -> IO ()
-eventLoopGPU context resources stateRef = do
-  sdlPumpEvents
-  shouldQuit <- processEventsGPU context stateRef
-  unless shouldQuit $ do
-    renderFrameGPU context resources stateRef
-    eventLoopGPU context resources stateRef
-
--- | processEventsGPU - Handle input events
-processEventsGPU :: Context -> IORef AppState -> IO Bool
-processEventsGPU Context {..} stateRef = go
-  where
-    go =
-      sdlPollEvent >>= \case
-        Nothing -> return False
-        Just event -> do
-          quit <- handleEvent event
-          if quit then return True else go
-
-    handleEvent (SDLEventQuit _) = sdlLog "Quit." >> return True
-    handleEvent (SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ sc _ _ _ down _))
-      | down = case sc of
-          _ | sc == SDL_SCANCODE_Q -> return True
-          _ | sc == SDL_SCANCODE_LEFT || sc == SDL_SCANCODE_RIGHT -> do
-            modifyIORef' stateRef $ \s -> s {captureCursor = not (captureCursor s)}
-            state <- readIORef stateRef
-            sdlLog $ "Cursor capture: " ++ show (captureCursor state)
-            return False
-          _ | sc == SDL_SCANCODE_DOWN -> do
-            state <- readIORef stateRef
-            let newFrames = ((allowedFramesInFlight state) `mod` 3) + 1
-            writeIORef stateRef $ state {allowedFramesInFlight = newFrames}
-            void $ sdlSetGPUAllowedFramesInFlight contextDevice (fromIntegral newFrames)
-            sdlLog $ "Allowed frames in flight: " ++ show newFrames
-            return False
-          _ | sc == SDL_SCANCODE_UP -> do
-            state <- readIORef stateRef
-            let newFullscreen = not (isFullscreen state)
-            writeIORef stateRef $ state {isFullscreen = newFullscreen}
-            void $ sdlSetWindowFullscreen contextWindow newFullscreen
-            sdlLog $ "Fullscreen: " ++ show newFullscreen
-            return False
-          _ -> return False
-      | otherwise = return False
-    handleEvent _ = return False
+-- | handleEventGPU - Handle input events
+handleEventGPU :: Context -> SDLEvent -> AppResources -> IO Bool
+handleEventGPU Context {..} event AppResources {..} = case event of
+  SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ sc _ _ _ down _)
+    | down -> case sc of
+        _ | sc == SDL_SCANCODE_LEFT || sc == SDL_SCANCODE_RIGHT -> do
+              modifyIORef' resStateRef $ \s -> s {captureCursor = not (captureCursor s)}
+              state <- readIORef resStateRef
+              sdlLog $ "Cursor capture: " ++ show (captureCursor state)
+              return False
+        _ | sc == SDL_SCANCODE_DOWN -> do
+              state <- readIORef resStateRef
+              let newFrames = ((allowedFramesInFlight state) `mod` 3) + 1
+              writeIORef resStateRef $ state {allowedFramesInFlight = newFrames}
+              void $ sdlSetGPUAllowedFramesInFlight contextDevice (fromIntegral newFrames)
+              sdlLog $ "Allowed frames in flight: " ++ show newFrames
+              return False
+        _ | sc == SDL_SCANCODE_UP -> do
+              state <- readIORef resStateRef
+              let newFullscreen = not (isFullscreen state)
+              writeIORef resStateRef $ state {isFullscreen = newFullscreen}
+              void $ sdlSetWindowFullscreen contextWindow newFullscreen
+              sdlLog $ "Fullscreen: " ++ show newFullscreen
+              return False
+        _ -> return False
+    | otherwise -> return False
+  _ -> return False
 
 -- | renderFrameGPU
-renderFrameGPU :: Context -> AppResources -> IORef AppState -> IO ()
-renderFrameGPU Context {..} AppResources {..} stateRef = do
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer."
-    Just cmdbuf -> do
-      maybeSwapResult <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapResult of
-        Nothing -> void $ sdlSubmitGPUCommandBuffer cmdbuf
-        Just (swapchainTexture, w, h) -> do
-          -- Get current mouse position (using global state for low latency)
-          (_, (globalX, globalY)) <- sdlGetGlobalMouseState
-          (winX, winY) <- sdlGetWindowPosition contextWindow
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context@Context {..} _ AppResources {..} =
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture w h -> do
+      -- Get current mouse position (using global state for low latency)
+      (_, (globalX, globalY)) <- sdlGetGlobalMouseState
+      (winX, winY) <- sdlGetWindowPosition contextWindow
 
-          let cursorXBase = globalX - fromIntegral winX
-          let cursorY = globalY - fromIntegral winY
+      let cursorXBase = globalX - fromIntegral winX
+      let cursorY = globalY - fromIntegral winY
 
-          state <- readIORef stateRef
+      state <- readIORef resStateRef
 
-          -- Handle cursor capture and warping
-          cursorX <-
-            if captureCursor state
-              then do
-                let newLagX = lagX state
-                sdlWarpMouseInWindow (Just contextWindow) (fromIntegral newLagX) cursorY
-                -- Update lagX for next frame
-                let nextLagX = if newLagX >= fromIntegral w - 8 then 1 else newLagX + 1
-                writeIORef stateRef $ state {lagX = nextLagX}
-                return (fromIntegral newLagX)
-              else return cursorXBase
+      -- Handle cursor capture and warping
+      cursorX <-
+        if captureCursor state
+          then do
+            let newLagX = lagX state
+            sdlWarpMouseInWindow (Just contextWindow) (fromIntegral newLagX) cursorY
+            -- Update lagX for next frame
+            let nextLagX = if newLagX >= fromIntegral w - 8 then 1 else newLagX + 1
+            writeIORef resStateRef $ state {lagX = nextLagX}
+            return (fromIntegral newLagX)
+          else return cursorXBase
 
-          -- Draw sprite under cursor if within valid bounds
-          if cursorX >= 1 && cursorX <= fromIntegral w - 8 && cursorY >= 5 && cursorY <= fromIntegral h - 27
-            then do
-              -- Use SDL_BlitGPUTexture to draw the latency indicator
-              let blitInfo =
-                    SDLGPUBlitInfo
-                      { gpuBlitInfoSource = SDLGPUBlitRegion resLagTexture 0 0 0 0 8 32,
-                        gpuBlitInfoDestination = SDLGPUBlitRegion swapchainTexture 0 0 (Prelude.floor cursorX - 1) (Prelude.floor cursorY - 5) 8 32,
-                        gpuBlitInfoLoadOp = SDL_GPU_LOADOP_CLEAR,
-                        gpuBlitInfoClearColor = SDLFColor 0 0 0 1,
-                        gpuBlitInfoFlipMode = SDL_FLIP_NONE,
-                        gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST,
-                        gpuBlitInfoCycle = False
-                      }
-              sdlBlitGPUTexture cmdbuf blitInfo
-            else do
-              -- Just clear the screen if cursor is out of bounds
-              let colorTargetInfo =
-                    defaultColorTargetInfo
-                      { texture = swapchainTexture,
-                        loadOp = SDL_GPU_LOADOP_CLEAR,
-                        storeOp = SDL_GPU_STOREOP_STORE,
-                        clearColor = SDLFColor 0 0 0 1
-                      }
-              maybeRp <- sdlBeginGPURenderPass cmdbuf [colorTargetInfo] Nothing
-              case maybeRp of
-                Nothing -> return ()
-                Just rp -> sdlEndGPURenderPass rp
-
-          void $ sdlSubmitGPUCommandBuffer cmdbuf
+      -- Draw sprite under cursor if within valid bounds
+      if cursorX >= 1 && cursorX <= fromIntegral w - 8 && cursorY >= 5 && cursorY <= fromIntegral h - 27
+        then do
+          -- Use SDL_BlitGPUTexture to draw the latency indicator
+          let blitInfo =
+                SDLGPUBlitInfo
+                  { gpuBlitInfoSource = SDLGPUBlitRegion resLagTexture 0 0 0 0 8 32,
+                    gpuBlitInfoDestination = SDLGPUBlitRegion swapchainTexture 0 0 (Prelude.floor cursorX - 1) (Prelude.floor cursorY - 5) 8 32,
+                    gpuBlitInfoLoadOp = SDL_GPU_LOADOP_CLEAR,
+                    gpuBlitInfoClearColor = SDLFColor 0 0 0 1,
+                    gpuBlitInfoFlipMode = SDL_FLIP_NONE,
+                    gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST,
+                    gpuBlitInfoCycle = False
+                  }
+          sdlBlitGPUTexture cmdbuf blitInfo
+        else do
+          -- Just clear the screen if cursor is out of bounds
+          withRenderPass cmdbuf [clearColorTarget swapchainTexture (SDLFColor 0 0 0 1)] Nothing $ \_ -> return ()

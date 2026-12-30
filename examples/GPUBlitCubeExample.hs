@@ -18,7 +18,7 @@
 module Main where
 
 import Control.Exception (bracket)
-import Control.Monad (forM_, unless, void, when)
+import Control.Monad (forM_, when)
 import Data.Bits ((.|.))
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Maybe (isJust)
@@ -29,8 +29,7 @@ import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peek)
 import GPUCommon
 import Linear
-import SDL3 hiding (lookAt, perspective, pi, transpose)
-import System.Exit (exitFailure, exitSuccess)
+import SDL3
 import System.FilePath ((</>))
 
 -- | Application resources
@@ -39,35 +38,21 @@ data AppResources = AppResources
     resVertexBuffer :: SDLGPUBuffer,
     resIndexBuffer :: SDLGPUBuffer,
     resDestTexture :: SDLGPUTexture,
-    resSampler :: SDLGPUSampler
+    resSampler :: SDLGPUSampler,
+    resCamZRef :: IORef Float
   }
-  deriving (Show)
 
--- | main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-  maybeResult <- withContext "SDL3 Haskell GPU Blit Cube" [] runAppGPU
-  case maybeResult of
-    Nothing -> sdlLog "Application initialization failed." >> exitFailure
-    Just _ -> sdlLog "Application finished successfully." >> exitSuccess
-
--- | runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context@Context {..} = do
-  sdlLog "Base context initialized."
-  bracket
-    (createResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created successfully."
-        sdlLog "Press Left/Right to flip camera direction!"
-        camZRef <- newIORef (4.0 :: Float)
-        eventLoopGPU context resources camZRef
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU Blit Cube",
+        appWindowFlags = [],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = handleEventGPU,
+        appRelease = releaseResources
+      }
 
 -- | Cube face image names
 cubeImageNames :: [String]
@@ -181,6 +166,8 @@ createResources Context {..} = do
               if uploadSuccess
                 then do
                   sdlLog "--- Resource Creation Successful ---"
+                  camZRef <- newIORef (4.0 :: Float)
+                  sdlLog "Press Left/Right to flip camera direction!"
                   return $
                     Just
                       AppResources
@@ -188,7 +175,8 @@ createResources Context {..} = do
                           resVertexBuffer = vb,
                           resIndexBuffer = ib,
                           resDestTexture = dstTex,
-                          resSampler = sampler
+                          resSampler = sampler,
+                          resCamZRef = camZRef
                         }
                 else do
                   sdlLog "!!! Failed to upload data."
@@ -380,7 +368,7 @@ uploadCubeData device vb ib srcTex dstTex = do
                     (SDLGPUBufferRegion ib 0 indexDataSize)
                     False
                   -- Upload each cube face
-                  forM_ [0 .. 5] $ \i -> do
+                  forM_ [0 .. 5 :: Int] $ \i -> do
                     sdlUploadToGPUTexture
                       cp
                       (SDLGPUTextureTransferInfo textureTB (bytesPerImage * fromIntegral i) 0 0)
@@ -389,7 +377,7 @@ uploadCubeData device vb ib srcTex dstTex = do
                   sdlEndGPUCopyPass cp
 
                   -- Blit from source to destination (all 6 faces)
-                  forM_ [0 .. 5] $ \i -> do
+                  forM_ [0 .. 5 :: Int] $ \i -> do
                     let blitInfo =
                           SDLGPUBlitInfo
                             { gpuBlitInfoSource = SDLGPUBlitRegion srcTex 0 (fromIntegral i) 0 0 32 32,
@@ -428,9 +416,8 @@ loadCubeImages ptr bytesPerImage = go 0
           go (i + 1)
 
 -- | releaseResources
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
   sdlLog "--> Releasing AppResources..."
   sdlReleaseGPUGraphicsPipeline contextDevice resPipeline
   sdlReleaseGPUBuffer contextDevice resVertexBuffer
@@ -439,80 +426,45 @@ releaseResources Context {..} (Just AppResources {..}) = do
   sdlReleaseGPUSampler contextDevice resSampler
   sdlLog "<-- AppResources Released."
 
--- | eventLoopGPU
-eventLoopGPU :: Context -> AppResources -> IORef Float -> IO ()
-eventLoopGPU context resources camZRef = do
-  sdlPumpEvents
-  shouldQuit <- processEventsGPU camZRef
-  unless shouldQuit $ do
-    renderFrameGPU context resources camZRef
-    eventLoopGPU context resources camZRef
-
--- | processEventsGPU
-processEventsGPU :: IORef Float -> IO Bool
-processEventsGPU camZRef = go
-  where
-    go =
-      sdlPollEvent >>= \case
-        Nothing -> return False
-        Just event -> case event of
-          SDLEventQuit _ -> sdlLog "Quit." >> return True
-          SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ sc _ _ _ down _)
-            | down -> case sc of
-                _ | sc == SDL_SCANCODE_Q -> return True
-                _ | sc == SDL_SCANCODE_LEFT || sc == SDL_SCANCODE_RIGHT -> do
-                  modifyIORef' camZRef negate
-                  return False
-                _ -> go
-            | otherwise -> go
-          _ -> go
+-- | handleEventGPU
+handleEventGPU :: Context -> SDLEvent -> AppResources -> IO Bool
+handleEventGPU _ event AppResources {..} = case event of
+  SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ sc _ _ _ down _) | down -> case sc of
+    SDL_SCANCODE_LEFT -> do
+      modifyIORef' resCamZRef negate
+      return False
+    SDL_SCANCODE_RIGHT -> do
+      modifyIORef' resCamZRef negate
+      return False
+    _ -> return False
+  _ -> return False
 
 -- | renderFrameGPU
-renderFrameGPU :: Context -> AppResources -> IORef Float -> IO ()
-renderFrameGPU Context {..} AppResources {..} camZRef = do
-  camZ <- readIORef camZRef
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context@Context {} _ AppResources {..} = do
+  camZ <- readIORef resCamZRef
 
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer."
-    Just cmdbuf -> do
-      maybeSwapResult <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapResult of
-        Nothing -> void $ sdlSubmitGPUCommandBuffer cmdbuf
-        Just (swapchainTexture, _, _) -> do
-          -- Create MVP matrix using Linear library (like GPUAnimatedQuadExample)
-          let fovRadians = 75 * Prelude.pi / 180 :: Float
-              aspectRatio = 640.0 / 480.0 :: Float
-              nearPlane = 0.01 :: Float
-              farPlane = 100.0 :: Float
-              proj = perspective fovRadians aspectRatio nearPlane farPlane :: M44 Float
-              eye = V3 0 0 camZ :: V3 Float
-              center = V3 0 0 0 :: V3 Float
-              up = V3 0 1 0 :: V3 Float
-              view = lookAt eye center up :: M44 Float
-              viewProjRaw = proj !*! view :: M44 Float
-              viewProj = transpose viewProjRaw
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture _ _ -> do
+      -- Create MVP matrix using Linear library (like GPUAnimatedQuadExample)
+      let fovRadians = 75 * Prelude.pi / 180 :: Float
+          aspectRatio = 640.0 / 480.0 :: Float
+          nearPlane = 0.01 :: Float
+          farPlane = 100.0 :: Float
+          proj = perspective fovRadians aspectRatio nearPlane farPlane :: M44 Float
+          eye = V3 0 0 camZ :: V3 Float
+          center = V3 0 0 0 :: V3 Float
+          up = V3 0 1 0 :: V3 Float
+          view = lookAt eye center up :: M44 Float
+          viewProjRaw = proj !*! view :: M44 Float
+          viewProj = transpose viewProjRaw
 
-          -- Push uniform data
-          sdlPushGPUVertexUniformData cmdbuf 0 viewProj
+      -- Push uniform data
+      sdlPushGPUVertexUniformData cmdbuf 0 viewProj
 
-          let colorTargetInfo =
-                defaultColorTargetInfo
-                  { texture = swapchainTexture,
-                    loadOp = SDL_GPU_LOADOP_CLEAR,
-                    storeOp = SDL_GPU_STOREOP_STORE,
-                    clearColor = SDLFColor 0 0 0 1
-                  }
-
-          maybeRp <- sdlBeginGPURenderPass cmdbuf [colorTargetInfo] Nothing
-          case maybeRp of
-            Nothing -> return ()
-            Just rp -> do
-              sdlBindGPUGraphicsPipeline rp resPipeline
-              sdlBindGPUVertexBuffers rp 0 [SDLGPUBufferBinding resVertexBuffer 0]
-              sdlBindGPUIndexBuffer rp (SDLGPUBufferBinding resIndexBuffer 0) SDL_GPU_INDEXELEMENTSIZE_16BIT
-              sdlBindGPUFragmentSamplers rp 0 [SDLGPUTextureSamplerBinding resDestTexture resSampler]
-              sdlDrawGPUIndexedPrimitives rp 36 1 0 0 0
-              sdlEndGPURenderPass rp
-
-          void $ sdlSubmitGPUCommandBuffer cmdbuf
+      withRenderPass cmdbuf [clearColorTarget swapchainTexture (SDLFColor 0 0 0 1)] Nothing $ \renderPass -> do
+        sdlBindGPUGraphicsPipeline renderPass resPipeline
+        sdlBindGPUVertexBuffers renderPass 0 [SDLGPUBufferBinding resVertexBuffer 0]
+        sdlBindGPUIndexBuffer renderPass (SDLGPUBufferBinding resIndexBuffer 0) SDL_GPU_INDEXELEMENTSIZE_16BIT
+        sdlBindGPUFragmentSamplers renderPass 0 [SDLGPUTextureSamplerBinding resDestTexture resSampler]
+        sdlDrawGPUIndexedPrimitives renderPass 36 1 0 0 0

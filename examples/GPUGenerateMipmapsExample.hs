@@ -17,7 +17,7 @@
 module Main where
 
 import Control.Exception (bracket)
-import Control.Monad (unless, void, when)
+import Control.Monad (void, when)
 import Data.Bits ((.|.))
 import Data.Maybe (isJust)
 import Data.Word (Word32)
@@ -26,7 +26,6 @@ import Foreign.Ptr (castPtr)
 import Foreign.Storable (peek)
 import GPUCommon
 import SDL3
-import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 
 -- | Application resources
@@ -35,29 +34,17 @@ data AppResources = AppResources
   }
   deriving (Show)
 
--- | main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-  maybeResult <- withContext "SDL3 Haskell GPU Generate Mipmaps" [] runAppGPU
-  case maybeResult of
-    Nothing -> sdlLog "Application initialization failed." >> exitFailure
-    Just _ -> sdlLog "Application finished successfully." >> exitSuccess
-
--- | runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context@Context {..} = do
-  sdlLog "Base context initialized."
-  bracket
-    (createResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created successfully."
-        eventLoopGPU context resources
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU Generate Mipmaps",
+        appWindowFlags = [],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = \_ _ _ -> return False,
+        appRelease = releaseResources
+      }
 
 -- | createResources - Creates the mipmap texture and generates mipmaps
 createResources :: Context -> IO (Maybe AppResources)
@@ -161,55 +148,26 @@ createResources Context {..} = do
               return Nothing
 
 -- | releaseResources
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
   sdlLog "--> Releasing AppResources..."
   sdlReleaseGPUTexture contextDevice resMipmapTexture
   sdlLog "<-- AppResources Released."
 
--- | eventLoopGPU
-eventLoopGPU :: Context -> AppResources -> IO ()
-eventLoopGPU context resources = do
-  sdlPumpEvents
-  shouldQuit <- processEventsGPU
-  unless shouldQuit $ do
-    renderFrameGPU context resources
-    eventLoopGPU context resources
-
--- | processEventsGPU - Handle input events
-processEventsGPU :: IO Bool
-processEventsGPU =
-  sdlPollEvent >>= \case
-    Nothing -> return False
-    Just event -> case event of
-      SDLEventQuit _ -> sdlLog "Quit." >> return True
-      SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ sc _ _ _ down _)
-        | down && sc == SDL_SCANCODE_Q -> return True
-      _ -> processEventsGPU
-
 -- | renderFrameGPU - Blit the smallest mip level (8x8) to the swapchain
-renderFrameGPU :: Context -> AppResources -> IO ()
-renderFrameGPU Context {..} AppResources {..} = do
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer."
-    Just cmdbuf -> do
-      maybeSwapResult <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapResult of
-        Nothing -> void $ sdlSubmitGPUCommandBuffer cmdbuf
-        Just (swapchainTexture, w, h) -> do
-          -- Blit the smallest mip level (level 2 = 8x8) to fill the window
-          let blitInfo =
-                SDLGPUBlitInfo
-                  { gpuBlitInfoSource = SDLGPUBlitRegion resMipmapTexture 2 0 0 0 8 8, -- mip level 2
-                    gpuBlitInfoDestination = SDLGPUBlitRegion swapchainTexture 0 0 0 0 (fromIntegral w) (fromIntegral h),
-                    gpuBlitInfoLoadOp = SDL_GPU_LOADOP_DONT_CARE,
-                    gpuBlitInfoClearColor = SDLFColor 0 0 0 1,
-                    gpuBlitInfoFlipMode = SDL_FLIP_NONE,
-                    gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST,
-                    gpuBlitInfoCycle = False
-                  }
-          sdlBlitGPUTexture cmdbuf blitInfo
-
-          void $ sdlSubmitGPUCommandBuffer cmdbuf
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context@Context {} _ AppResources {..} =
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture w h -> do
+      -- Blit the smallest mip level (level 2 = 8x8) to fill the window
+      let blitInfo =
+            SDLGPUBlitInfo
+              { gpuBlitInfoSource = SDLGPUBlitRegion resMipmapTexture 2 0 0 0 8 8, -- mip level 2
+                gpuBlitInfoDestination = SDLGPUBlitRegion swapchainTexture 0 0 0 0 (fromIntegral w) (fromIntegral h),
+                gpuBlitInfoLoadOp = SDL_GPU_LOADOP_DONT_CARE,
+                gpuBlitInfoClearColor = SDLFColor 0 0 0 1,
+                gpuBlitInfoFlipMode = SDL_FLIP_NONE,
+                gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST,
+                gpuBlitInfoCycle = False
+              }
+      sdlBlitGPUTexture cmdbuf blitInfo

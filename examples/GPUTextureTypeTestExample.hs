@@ -18,19 +18,16 @@
 module Main where
 
 import Control.Exception (bracket)
-import Control.Monad (forM_, unless, void, when)
+import Control.Monad (forM_, when)
 import Data.Bits ((.|.))
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
-import Data.Maybe (isJust)
-import Data.Word (Word32, Word8)
-import Foreign.Marshal.Alloc (alloca)
-import Foreign.Marshal.Array (peekArray)
-import Foreign.Marshal.Utils (copyBytes, fromBool)
-import Foreign.Ptr (Ptr, castPtr, nullPtr, plusPtr)
-import Foreign.Storable (peek, poke, sizeOf)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.Maybe (catMaybes, isJust)
+import Data.Word (Word32)
+import Foreign.Marshal.Utils (copyBytes)
+import Foreign.Ptr (Ptr, castPtr, plusPtr)
+import Foreign.Storable (peek)
 import GPUCommon
 import SDL3
-import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 
 -- | Texture types array for display
@@ -50,9 +47,9 @@ data AppResources = AppResources
   { resSrcTextures :: [SDLGPUTexture], -- 5 source textures
     resDstTextures :: [SDLGPUTexture], -- 5 dest textures
     resBaseMips :: [Ptr SDLSurface], -- 4 base mip surfaces
-    resSecondMips :: [Ptr SDLSurface] -- 4 second mip surfaces
+    resSecondMips :: [Ptr SDLSurface], -- 4 second mip surfaces
+    resStateRef :: IORef AppState -- Which source/destination texture types are shown
   }
-  deriving (Show)
 
 -- | State
 data AppState = AppState
@@ -64,32 +61,16 @@ data AppState = AppState
 
 -- | main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-  maybeResult <- withContext "SDL3 Haskell GPU TextureTypeTest" [] runAppGPU
-  case maybeResult of
-    Nothing -> sdlLog "Application initialization failed." >> exitFailure
-    Just _ -> sdlLog "Application finished successfully." >> exitSuccess
-
--- | runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context@Context {..} = do
-  sdlLog "Base context initialized."
-  bracket
-    (createResources context)
-    (releaseResources context)
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created successfully."
-        sdlLog "Press Left to cycle through source texture types."
-        sdlLog "Press Right to cycle through destination texture types."
-        sdlLog "(2D / 2D)"
-
-        stateRef <- newIORef $ AppState 0 0 False False
-        eventLoopGPU context resources stateRef
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU TextureTypeTest",
+        appWindowFlags = [],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = handleEventGPU,
+        appRelease = releaseResources
+      }
 
 -- | createResources
 createResources :: Context -> IO (Maybe AppResources)
@@ -100,10 +81,10 @@ createResources Context {..} = do
   -- We need baseMips[0..3] and secondMips[0..3]
   -- Files: cube0.bmp, cube0mip1.bmp, etc.
   let loadImages = do
-        mips1 <- mapM (\i -> loadImage ("Content" </> "Images" </> ("cube" ++ show i ++ ".bmp"))) [0 .. 3]
-        mips2 <- mapM (\i -> loadImage ("Content" </> "Images" </> ("cube" ++ show i ++ "mip1.bmp"))) [0 .. 3]
+        mips1 <- mapM (\i -> loadImage ("Content" </> "Images" </> ("cube" ++ show i ++ ".bmp"))) [0 .. 3 :: Int]
+        mips2 <- mapM (\i -> loadImage ("Content" </> "Images" </> ("cube" ++ show i ++ "mip1.bmp"))) [0 .. 3 :: Int]
         if all isJust mips1 && all isJust mips2
-          then return $ Just (map (\(Just p) -> p) mips1, map (\(Just p) -> p) mips2)
+          then return $ Just (catMaybes mips1, catMaybes mips2)
           else return Nothing
 
   loadImages >>= \case
@@ -155,21 +136,26 @@ createResources Context {..} = do
           mapM_ sdlDestroySurface secondMips
           return Nothing
         else do
-          let validSrcs = map (\(Just t) -> t) srcs
-              validDsts = map (\(Just t) -> t) dsts
+          let validSrcs = catMaybes srcs
+              validDsts = catMaybes dsts
 
           -- Upload data (Initial population of SrcTextures)
           success <- uploadTextureData contextDevice validSrcs baseMips secondMips
           if success
             then do
               sdlLog "--- Resource Creation Successful ---"
+              stateRef <- newIORef $ AppState 0 0 False False
+              sdlLog "Press Left to cycle through source texture types."
+              sdlLog "Press Right to cycle through destination texture types."
+              logState stateRef
               return $
                 Just
                   AppResources
                     { resSrcTextures = validSrcs,
                       resDstTextures = validDsts,
                       resBaseMips = baseMips,
-                      resSecondMips = secondMips
+                      resSecondMips = secondMips,
+                      resStateRef = stateRef
                     }
             else do
               sdlLog "Failed to upload texture data."
@@ -179,12 +165,12 @@ createResources Context {..} = do
 uploadTextureData :: SDLGPUDevice -> [SDLGPUTexture] -> [Ptr SDLSurface] -> [Ptr SDLSurface] -> IO Bool
 uploadTextureData device srcTextures baseMips secondMips = do
   -- Calculate sizes
-  surf0 <- peek (head baseMips)
+  surf0 <- peek (baseMips !! 0)
   let w0 = surfaceW surf0
       h0 = surfaceH surf0
       baseDataSize = fromIntegral (w0 * h0 * 4) :: Int
 
-  surf1 <- peek (head secondMips)
+  surf1 <- peek (secondMips !! 0)
   let w1 = surfaceW surf1
       h1 = surfaceH surf1
       secondDataSize = fromIntegral (w1 * h1 * 4) :: Int
@@ -202,7 +188,7 @@ uploadTextureData device srcTextures baseMips secondMips = do
           Nothing -> return False
           Just ptr -> do
             -- Fill buffer
-            forM_ [0 .. 3] $ \i -> do
+            forM_ [0 .. 3 :: Int] $ \i -> do
               let offset = i * (baseDataSize + secondDataSize)
                   destPtr = castPtr ptr `plusPtr` offset
 
@@ -224,7 +210,7 @@ uploadTextureData device srcTextures baseMips secondMips = do
               case mcp of
                 Nothing -> return False
                 Just cp -> do
-                  forM_ [0 .. 3] $ \i -> do
+                  forM_ [0 .. 3 :: Int] $ \i -> do
                     let offset = fromIntegral $ i * (baseDataSize + secondDataSize)
                         x0 = (fromIntegral i `rem` 2) * 32 :: Word32
                         y0 = (fromIntegral i `div` 2) * 32 :: Word32
@@ -262,161 +248,130 @@ uploadTextureData device srcTextures baseMips secondMips = do
         else return False
 
 -- | releaseResources
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
   mapM_ (sdlReleaseGPUTexture contextDevice) resSrcTextures
   mapM_ (sdlReleaseGPUTexture contextDevice) resDstTextures
   mapM_ sdlDestroySurface resBaseMips
   mapM_ sdlDestroySurface resSecondMips
 
--- | eventLoopGPU
-eventLoopGPU :: Context -> AppResources -> IORef AppState -> IO ()
-eventLoopGPU context resources stateRef = do
-  sdlPumpEvents
-  shouldQuit <- processEventsGPU stateRef
-  unless shouldQuit $ do
-    renderFrameGPU context resources stateRef
-    eventLoopGPU context resources stateRef
+-- | handleEventGPU
+handleEventGPU :: Context -> SDLEvent -> AppResources -> IO Bool
+handleEventGPU _ event AppResources {..} = case event of
+  SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ sc _ _ _ down _) -> do
+    AppState {..} <- readIORef resStateRef
+    let newLeft = down && sc == SDL_SCANCODE_LEFT
+    let newRight = down && sc == SDL_SCANCODE_RIGHT
 
--- | processEventsGPU
-processEventsGPU :: IORef AppState -> IO Bool
-processEventsGPU stateRef = go
-  where
-    go =
-      sdlPollEvent >>= \case
-        Nothing -> return False
-        Just event -> case event of
-          SDLEventQuit _ -> sdlLog "Quit." >> return True
-          SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ sc _ _ _ down _) -> do
-            AppState {..} <- readIORef stateRef
-            let newLeft = down && sc == SDL_SCANCODE_LEFT
-            let newRight = down && sc == SDL_SCANCODE_RIGHT
+    let changedLeft = newLeft && not stLeftPressed
+    let changedRight = newRight && not stRightPressed
 
-            let changedLeft = newLeft && not stLeftPressed
-            let changedRight = newRight && not stRightPressed
+    when changedLeft $ do
+      let newIdx = (stSrcIndex + 1) `rem` 5
+      modifyIORef' resStateRef $ \s -> s {stSrcIndex = newIdx}
+      logState resStateRef
 
-            when changedLeft $ do
-              let newIdx = (stSrcIndex + 1) `rem` 5
-              modifyIORef' stateRef $ \s -> s {stSrcIndex = newIdx}
-              logState stateRef
+    when changedRight $ do
+      let newIdx = (stDstIndex + 1) `rem` 5
+      modifyIORef' resStateRef $ \s -> s {stDstIndex = newIdx}
+      logState resStateRef
 
-            when changedRight $ do
-              let newIdx = (stDstIndex + 1) `rem` 5
-              modifyIORef' stateRef $ \s -> s {stDstIndex = newIdx}
-              logState stateRef
+    modifyIORef' resStateRef $ \s -> s {stLeftPressed = newLeft, stRightPressed = newRight}
+    return False
+  _ -> return False
 
-            modifyIORef' stateRef $ \s -> s {stLeftPressed = newLeft, stRightPressed = newRight}
-
-            if down && sc == SDL_SCANCODE_Q then return True else go
-          _ -> go
-
-    logState ref = do
-      AppState {..} <- readIORef ref
-      let sName = textureTypeNames !! stSrcIndex
-      let dName = textureTypeNames !! stDstIndex
-      sdlLog $ "(" ++ sName ++ " / " ++ dName ++ ")"
+-- | Logs the current source/destination texture type pair
+logState :: IORef AppState -> IO ()
+logState ref = do
+  AppState {..} <- readIORef ref
+  let sName = textureTypeNames !! stSrcIndex
+  let dName = textureTypeNames !! stDstIndex
+  sdlLog $ "(" ++ sName ++ " / " ++ dName ++ ")"
 
 -- | renderFrameGPU
-renderFrameGPU :: Context -> AppResources -> IORef AppState -> IO ()
-renderFrameGPU Context {..} AppResources {..} stateRef = do
-  AppState {..} <- readIORef stateRef
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context@Context {} _ AppResources {..} = do
+  AppState {..} <- readIORef resStateRef
 
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer."
-    Just cmdbuf -> do
-      maybeSwapResult <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapResult of
-        Nothing -> void $ sdlSubmitGPUCommandBuffer cmdbuf
-        Just (swapchainTexture, winW, winH) -> do
-          -- Clear screen
-          let colorTarget =
-                defaultColorTargetInfo
-                  { texture = swapchainTexture,
-                    loadOp = SDL_GPU_LOADOP_CLEAR,
-                    clearColor = SDLFColor 0 0 0 1
-                  }
-          maybeRp <- sdlBeginGPURenderPass cmdbuf [colorTarget] Nothing
-          case maybeRp of
-            Just rp -> sdlEndGPURenderPass rp
-            Nothing -> return ()
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture _ _ -> do
+      -- Clear screen
+      let colorTarget =
+            defaultColorTargetInfo
+              { texture = swapchainTexture,
+                loadOp = SDL_GPU_LOADOP_CLEAR,
+                clearColor = SDLFColor 0 0 0 1
+              }
+      withRenderPass cmdbuf [colorTarget] Nothing $ \_ -> return ()
 
-          -- Copy Source to Dest
-          maybeCp <- sdlBeginGPUCopyPass cmdbuf
-          case maybeCp of
-            Nothing -> return ()
-            Just cp -> do
-              -- Copy 4 tiles
-              forM_ [0 .. 3] $ \i -> do
-                let x0 = (fromIntegral i `rem` 2) * 32 :: Word32
-                    y0 = (fromIntegral i `div` 2) * 32 :: Word32
-                    x1 = (fromIntegral i `rem` 2) * 16 :: Word32
-                    y1 = (fromIntegral i `div` 2) * 16 :: Word32
+      -- Copy Source to Dest
+      withCopyPass cmdbuf $ \cp -> do
+        -- Copy 4 tiles
+        forM_ [0 .. 3 :: Int] $ \i -> do
+          let x0 = (fromIntegral i `rem` 2) * 32 :: Word32
+              y0 = (fromIntegral i `div` 2) * 32 :: Word32
+              x1 = (fromIntegral i `rem` 2) * 16 :: Word32
+              y1 = (fromIntegral i `div` 2) * 16 :: Word32
 
-                -- Determine layer/z logic
-                -- Src logic
-                let srcTex = resSrcTextures !! stSrcIndex
-                    srcBaseLayer = if stSrcIndex == 2 then 0 else (baseMipSlices !! stSrcIndex)
-                    srcBaseZ = if stSrcIndex == 2 then (baseMipSlices !! stSrcIndex) else 0
-                    srcSecondLayer = if stSrcIndex == 2 then 0 else (secondMipSlices !! stSrcIndex)
-                    srcSecondZ = if stSrcIndex == 2 then (secondMipSlices !! stSrcIndex) else 0
-
-                -- Dst logic
-                let dstTex = resDstTextures !! stDstIndex
-                    dstBaseLayer = if stDstIndex == 2 then 0 else (baseMipSlices !! stDstIndex)
-                    dstBaseZ = if stDstIndex == 2 then (baseMipSlices !! stDstIndex) else 0
-                    dstSecondLayer = if stDstIndex == 2 then 0 else (secondMipSlices !! stDstIndex)
-                    dstSecondZ = if stDstIndex == 2 then (secondMipSlices !! stDstIndex) else 0
-
-                -- Copy base mip
-                let srcLocBase = SDLGPUTextureLocation srcTex 0 srcBaseLayer x0 y0 srcBaseZ
-                    dstLocBase = SDLGPUTextureLocation dstTex 0 dstBaseLayer x0 y0 dstBaseZ
-                sdlCopyGPUTextureToTexture cp srcLocBase dstLocBase 32 32 1 False
-
-                -- Copy second mip
-                let srcLocSecond = SDLGPUTextureLocation srcTex 1 srcSecondLayer x1 y1 srcSecondZ
-                    dstLocSecond = SDLGPUTextureLocation dstTex 1 dstSecondLayer x1 y1 dstSecondZ
-                sdlCopyGPUTextureToTexture cp srcLocSecond dstLocSecond 16 16 1 False
-
-              sdlEndGPUCopyPass cp
-
-          -- Blit Helper
-          let mkBlitInfo src dst =
-                SDLGPUBlitInfo
-                  { gpuBlitInfoSource = src,
-                    gpuBlitInfoDestination = dst,
-                    gpuBlitInfoLoadOp = SDL_GPU_LOADOP_LOAD,
-                    gpuBlitInfoClearColor = SDLFColor 0 0 0 0,
-                    gpuBlitInfoFlipMode = SDL_FLIP_NONE,
-                    gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST,
-                    gpuBlitInfoCycle = False
-                  }
-
-          -- Blit Source to Swapchain (Top Left)
+          -- Determine layer/z logic
+          -- Src logic
           let srcTex = resSrcTextures !! stSrcIndex
-              srcBaseLayerOrDepth = baseMipSlices !! stSrcIndex
-              srcSecondLayerOrDepth = secondMipSlices !! stSrcIndex
+              srcBaseLayer = if stSrcIndex == 2 then 0 else (baseMipSlices !! stSrcIndex)
+              srcBaseZ = if stSrcIndex == 2 then (baseMipSlices !! stSrcIndex) else 0
+              srcSecondLayer = if stSrcIndex == 2 then 0 else (secondMipSlices !! stSrcIndex)
+              srcSecondZ = if stSrcIndex == 2 then (secondMipSlices !! stSrcIndex) else 0
 
-          let blitSrcBase = SDLGPUBlitRegion srcTex 0 srcBaseLayerOrDepth 0 0 64 64
-              blitDstBase = SDLGPUBlitRegion swapchainTexture 0 0 0 0 128 128
-          sdlBlitGPUTexture cmdbuf (mkBlitInfo blitSrcBase blitDstBase)
-
-          let blitSrcSecond = SDLGPUBlitRegion srcTex 1 srcSecondLayerOrDepth 0 0 32 32
-              blitDstSecond = SDLGPUBlitRegion swapchainTexture 0 0 128 0 64 64
-          sdlBlitGPUTexture cmdbuf (mkBlitInfo blitSrcSecond blitDstSecond)
-
-          -- Blit Dest to Swapchain (Top Right / Far Right)
+          -- Dst logic
           let dstTex = resDstTextures !! stDstIndex
-              dstBaseLayerOrDepth = baseMipSlices !! stDstIndex
-              dstSecondLayerOrDepth = secondMipSlices !! stDstIndex
+              dstBaseLayer = if stDstIndex == 2 then 0 else (baseMipSlices !! stDstIndex)
+              dstBaseZ = if stDstIndex == 2 then (baseMipSlices !! stDstIndex) else 0
+              dstSecondLayer = if stDstIndex == 2 then 0 else (secondMipSlices !! stDstIndex)
+              dstSecondZ = if stDstIndex == 2 then (secondMipSlices !! stDstIndex) else 0
 
-          let blitDstBaseSrc = SDLGPUBlitRegion dstTex 0 dstBaseLayerOrDepth 0 0 64 64
-              blitDstBaseDst = SDLGPUBlitRegion swapchainTexture 0 0 256 0 128 128
-          sdlBlitGPUTexture cmdbuf (mkBlitInfo blitDstBaseSrc blitDstBaseDst)
+          -- Copy base mip
+          let srcLocBase = SDLGPUTextureLocation srcTex 0 srcBaseLayer x0 y0 srcBaseZ
+              dstLocBase = SDLGPUTextureLocation dstTex 0 dstBaseLayer x0 y0 dstBaseZ
+          sdlCopyGPUTextureToTexture cp srcLocBase dstLocBase 32 32 1 False
 
-          let blitDstSecondSrc = SDLGPUBlitRegion dstTex 1 dstSecondLayerOrDepth 0 0 32 32
-              blitDstSecondDst = SDLGPUBlitRegion swapchainTexture 0 0 384 0 64 64
-          sdlBlitGPUTexture cmdbuf (mkBlitInfo blitDstSecondSrc blitDstSecondDst)
+          -- Copy second mip
+          let srcLocSecond = SDLGPUTextureLocation srcTex 1 srcSecondLayer x1 y1 srcSecondZ
+              dstLocSecond = SDLGPUTextureLocation dstTex 1 dstSecondLayer x1 y1 dstSecondZ
+          sdlCopyGPUTextureToTexture cp srcLocSecond dstLocSecond 16 16 1 False
 
-          void $ sdlSubmitGPUCommandBuffer cmdbuf
+      -- Blit Helper
+      let mkBlitInfo src dst =
+            SDLGPUBlitInfo
+              { gpuBlitInfoSource = src,
+                gpuBlitInfoDestination = dst,
+                gpuBlitInfoLoadOp = SDL_GPU_LOADOP_LOAD,
+                gpuBlitInfoClearColor = SDLFColor 0 0 0 0,
+                gpuBlitInfoFlipMode = SDL_FLIP_NONE,
+                gpuBlitInfoFilter = SDL_GPU_FILTER_NEAREST,
+                gpuBlitInfoCycle = False
+              }
+
+      -- Blit Source to Swapchain (Top Left)
+      let srcTex = resSrcTextures !! stSrcIndex
+          srcBaseLayerOrDepth = baseMipSlices !! stSrcIndex
+          srcSecondLayerOrDepth = secondMipSlices !! stSrcIndex
+
+      let blitSrcBase = SDLGPUBlitRegion srcTex 0 srcBaseLayerOrDepth 0 0 64 64
+          blitDstBase = SDLGPUBlitRegion swapchainTexture 0 0 0 0 128 128
+      sdlBlitGPUTexture cmdbuf (mkBlitInfo blitSrcBase blitDstBase)
+
+      let blitSrcSecond = SDLGPUBlitRegion srcTex 1 srcSecondLayerOrDepth 0 0 32 32
+          blitDstSecond = SDLGPUBlitRegion swapchainTexture 0 0 128 0 64 64
+      sdlBlitGPUTexture cmdbuf (mkBlitInfo blitSrcSecond blitDstSecond)
+
+      -- Blit Dest to Swapchain (Top Right / Far Right)
+      let dstTex = resDstTextures !! stDstIndex
+          dstBaseLayerOrDepth = baseMipSlices !! stDstIndex
+          dstSecondLayerOrDepth = secondMipSlices !! stDstIndex
+
+      let blitDstBaseSrc = SDLGPUBlitRegion dstTex 0 dstBaseLayerOrDepth 0 0 64 64
+          blitDstBaseDst = SDLGPUBlitRegion swapchainTexture 0 0 256 0 128 128
+      sdlBlitGPUTexture cmdbuf (mkBlitInfo blitDstBaseSrc blitDstBaseDst)
+
+      let blitDstSecondSrc = SDLGPUBlitRegion dstTex 1 dstSecondLayerOrDepth 0 0 32 32
+          blitDstSecondDst = SDLGPUBlitRegion swapchainTexture 0 0 384 0 64 64
+      sdlBlitGPUTexture cmdbuf (mkBlitInfo blitDstSecondSrc blitDstSecondDst)

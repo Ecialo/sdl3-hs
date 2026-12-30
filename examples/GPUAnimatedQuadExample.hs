@@ -24,12 +24,11 @@
 module Main where
 
 import Control.Exception (bracket, bracketOnError, finally)
-import Control.Monad (unless, void, when)
+import Control.Monad (unless, when)
 import Data.Bits ()
 import Data.Foldable (for_)
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Maybe (fromJust, isJust, isNothing)
-import Data.Word (Word16, Word32, Word64)
+import Data.Word (Word16, Word32)
 import Foreign.C.Types (CFloat)
 import Foreign.Marshal.Alloc ()
 import Foreign.Marshal.Array ()
@@ -40,7 +39,6 @@ import GPUCommon
 -- linear algebra library
 import Linear
 import SDL3 hiding (cos, sin)
-import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 
 -- | We can also use Geomancy for linalg
@@ -73,38 +71,17 @@ data AppResources = AppResources
   }
   deriving (Show)
 
--- main
 main :: IO ()
-main = do
-  sdlLog $ "Compiled SDL Version: " ++ show sdlVersion
-  linkedVersion <- sdlGetVersion
-  sdlLog $ "Linked SDL Version: " ++ show linkedVersion
-
-  maybeResult <- withContext "SDL3 Haskell GPU Animated Quads" [SDL_WINDOW_RESIZABLE] runAppGPU
-  case maybeResult of
-    Nothing -> do
-      sdlLog "Application initialization failed (commonInit)."
-      exitFailure
-    Just _ -> do
-      sdlLog "Application finished successfully."
-      exitSuccess
-
--- runAppGPU
-runAppGPU :: Context -> IO ()
-runAppGPU context@Context {} = do
-  sdlLog "Base context initialized."
-  timeRef <- newIORef (0.0 :: Float) -- For animation time
-  bracket
-    (createResources context)
-    (releaseResources context) -- Bracket release
-    $ \case
-      Nothing -> sdlLog "Failed to create resources. Exiting."
-      Just resources -> do
-        sdlLog "Resources created successfully."
-        startTime <- sdlGetPerformanceCounter
-        freq <- sdlGetPerformanceFrequency
-        deltaTimeRef <- newIORef 0.0
-        eventLoopGPU context resources startTime freq deltaTimeRef timeRef -- Pass timeRef
+main =
+  runGPUApp
+    GPUApp
+      { appTitle = "SDL3 Haskell GPU Animated Quads",
+        appWindowFlags = [SDL_WINDOW_RESIZABLE],
+        appCreate = createResources,
+        appRender = renderFrameGPU,
+        appHandleEvent = \_ _ _ -> return False,
+        appRelease = releaseResources
+      }
 
 -- createResources
 createResources :: Context -> IO (Maybe AppResources)
@@ -409,9 +386,8 @@ recordUploadCommands _ cmdBuf bufTransfer texTransfer vertexBuf indexBuf texture
         return True
 
 -- releaseResources (Updated for single sampler)
-releaseResources :: Context -> Maybe AppResources -> IO ()
-releaseResources _ Nothing = return ()
-releaseResources Context {..} (Just AppResources {..}) = do
+releaseResources :: Context -> AppResources -> IO ()
+releaseResources Context {..} AppResources {..} = do
   sdlLog "--> Releasing AppResources..."
   sdlReleaseGPUGraphicsPipeline contextDevice resPipeline
   sdlReleaseGPUBuffer contextDevice resVertexBuffer
@@ -420,156 +396,87 @@ releaseResources Context {..} (Just AppResources {..}) = do
   sdlReleaseGPUSampler contextDevice resSampler
   sdlLog "<-- AppResources Released."
 
--- eventLoopGPU (Added time update)
-eventLoopGPU :: Context -> AppResources -> Word64 -> Word64 -> IORef Double -> IORef Float -> IO ()
-eventLoopGPU context resources lastTime freq deltaTimeRef timeRef = do
-  -- Calculate deltaTime
-  currentTime <- sdlGetPerformanceCounter
-  let frameTicks = currentTime - lastTime
-  let dtSeconds = fromIntegral frameTicks / fromIntegral freq :: Double
-  writeIORef deltaTimeRef dtSeconds -- Store actual seconds
-
-  -- Update time state
-  oldTime <- readIORef timeRef
-  let newTime = oldTime + realToFrac dtSeconds -- Add seconds to time
-  writeIORef timeRef newTime
-
-  -- Event processing
-  sdlPumpEvents
-  shouldQuitRef <- newIORef False
-  processEventsGPU shouldQuitRef
-
-  shouldQuit <- readIORef shouldQuitRef
-  unless shouldQuit $ do
-    renderFrameGPU context resources timeRef
-    eventLoopGPU context resources currentTime freq deltaTimeRef timeRef -- Recursive call
-
--- processEventsGPU
-processEventsGPU :: IORef Bool -> IO ()
-processEventsGPU shouldQuitRef = do
-  maybeEvent <- sdlPollEvent
-  case maybeEvent of
-    Nothing -> return ()
-    Just event -> do
-      quit <- handleEventGPU event
-      when quit $ writeIORef shouldQuitRef True
-      processEventsGPU shouldQuitRef
-
--- handleEventGPU
-handleEventGPU :: SDLEvent -> IO Bool
-handleEventGPU event = case event of
-  SDLEventQuit _ -> sdlLog "Quit event received." >> return True
-  SDLEventKeyboard (SDLKeyboardEvent _ _ _ _ scancode _ _ _ down _) | down -> do
-    case scancode of
-      SDL_SCANCODE_Q -> return True
-      _ -> return False
-  _ -> return False
-
 -- renderFrameGPU
-renderFrameGPU :: Context -> AppResources -> IORef Float -> IO ()
-renderFrameGPU Context {..} AppResources {..} timeRef = do
-  maybeCmdbuf <- sdlAcquireGPUCommandBuffer contextDevice
-  case maybeCmdbuf of
-    Nothing -> sdlLog "Error: Failed to acquire render command buffer."
-    Just cmdbuf -> do
-      maybeSwapchain <- sdlWaitAndAcquireGPUSwapchainTexture cmdbuf contextWindow
-      case maybeSwapchain of
-        Nothing -> do
-          sdlLog "Error: Failed to acquire swapchain texture."
-          void (sdlSubmitGPUCommandBuffer cmdbuf `finally` return ()) -- Submit even on failure
-        Just (swapchainTexture, _, _) -> do
-          -- Ignore w, h for now
-          let clearColor = SDLFColor 0.0 0.0 0.0 1.0
-          let colorTargetInfo =
-                defaultColorTargetInfo
-                  { texture = swapchainTexture,
-                    clearColor = clearColor,
-                    loadOp = SDL_GPU_LOADOP_CLEAR,
-                    storeOp = SDL_GPU_STOREOP_STORE
-                  }
-          bracket
-            (sdlBeginGPURenderPass cmdbuf [colorTargetInfo] Nothing)
-            cleanupMaybeRenderPass
-            $ \case
-              Nothing -> sdlLog "Error: Failed to begin render pass."
-              Just renderPass -> do
-                -- Bind fixed resources once
-                sdlBindGPUGraphicsPipeline renderPass resPipeline
-                let vbBinding = SDLGPUBufferBinding resVertexBuffer 0
-                    ibBinding = SDLGPUBufferBinding resIndexBuffer 0
-                    texSamplerBinding = SDLGPUTextureSamplerBinding resTexture resSampler
-                 in do
-                      sdlBindGPUVertexBuffers renderPass 0 [vbBinding]
-                      sdlBindGPUIndexBuffer renderPass ibBinding SDL_GPU_INDEXELEMENTSIZE_16BIT
-                      sdlBindGPUFragmentSamplers renderPass 0 [texSamplerBinding]
+renderFrameGPU :: Context -> Frame -> AppResources -> IO ()
+renderFrameGPU context frame AppResources {..} =
+  withCommandBuffer context $ \cmdbuf ->
+    withSwapchainTexture context cmdbuf $ \swapchainTexture _ _ -> do
+      -- Ignore w, h for now
+      let clearColor = SDLFColor 0.0 0.0 0.0 1.0
+      withRenderPass cmdbuf [clearColorTarget swapchainTexture clearColor] Nothing $ \renderPass -> do
+        -- Bind fixed resources once
+        sdlBindGPUGraphicsPipeline renderPass resPipeline
+        let vbBinding = SDLGPUBufferBinding resVertexBuffer 0
+            ibBinding = SDLGPUBufferBinding resIndexBuffer 0
+            texSamplerBinding = SDLGPUTextureSamplerBinding resTexture resSampler
+         in do
+              sdlBindGPUVertexBuffers renderPass 0 [vbBinding]
+              sdlBindGPUIndexBuffer renderPass ibBinding SDL_GPU_INDEXELEMENTSIZE_16BIT
+              sdlBindGPUFragmentSamplers renderPass 0 [texSamplerBinding]
 
-                -- Get current time
-                t <- readIORef timeRef
+        -- Get current time
+        let t = frameElapsed frame
 
-                -- \| This uncommented block uses Linear
-                let proj :: M44 Float
-                    proj =
-                      ortho
-                        (-1)
-                        1
-                        (-1)
-                        1
-                        (-1)
-                        1
+        -- \| This uncommented block uses Linear
+        let proj :: M44 Float
+            proj =
+              ortho
+                (-1)
+                1
+                (-1)
+                1
+                (-1)
+                1
 
-                -- drawQuad helper
-                let drawQuad tx ty rot colorFunc =
-                      let axis = V3 0 0 1
-                          rotQuat = axisAngle axis rot -- Quaternion CFloat
-                          trans = V3 tx ty 0.0 -- V3 CFloat
-                          model = mkTransformation rotQuat trans -- M44 CFloat
-                          mvpRaw = proj !*! model
-                          mvp = transpose mvpRaw
-                          fragUniform = colorFunc t
-                       in do
-                            sdlPushGPUVertexUniformData cmdbuf 0 mvp
-                            sdlPushGPUFragmentUniformData cmdbuf 0 fragUniform
-                            sdlDrawGPUIndexedPrimitives renderPass 6 1 0 0 0
+        -- drawQuad helper
+        let drawQuad tx ty rot colorFunc =
+              let axis = V3 0 0 1
+                  rotQuat = axisAngle axis rot -- Quaternion CFloat
+                  trans = V3 tx ty 0.0 -- V3 CFloat
+                  model = mkTransformation rotQuat trans -- M44 CFloat
+                  mvpRaw = proj !*! model
+                  mvp = transpose mvpRaw
+                  fragUniform = colorFunc t
+               in do
+                    sdlPushGPUVertexUniformData cmdbuf 0 mvp
+                    sdlPushGPUFragmentUniformData cmdbuf 0 fragUniform
+                    sdlDrawGPUIndexedPrimitives renderPass 6 1 0 0 0
 
-                -- -- | This commented out block of code does the exact same thing but using Geomancy for lin alg ops.
-                -- -- build an orthographic proj from -1..1 in XY, with near=-1, far=1, width=2, height=2
-                -- let proj :: Mat4
-                --     proj = unTransform $ orthoOffCenter (-1)    1  2  2
-                --     --                                    ^     ^  ^  ^
-                --     --                                   near  far w  h
+        -- -- | This commented out block of code does the exact same thing but using Geomancy for lin alg ops.
+        -- -- build an orthographic proj from -1..1 in XY, with near=-1, far=1, width=2, height=2
+        -- let proj :: Mat4
+        --     proj = unTransform $ orthoOffCenter (-1)    1  2  2
+        --     --                                    ^     ^  ^  ^
+        --     --                                   near  far w  h
 
-                -- let drawQuad tx ty rot colorFunc = do
-                --       let
-                --           -- build your model→view transforms in Float
-                --           axis    = vec3 0 0 1
-                --           quat    = axisAngle axis rot
-                --           rotT    = rotateQ quat
-                --           transT  = translate tx ty 0
-                --           modelT  = rotT <> transT
-                --           modelM  = unTransform modelT       -- Mat4 Float
+        -- let drawQuad tx ty rot colorFunc = do
+        --       let
+        --           -- build your model→view transforms in Float
+        --           axis    = vec3 0 0 1
+        --           quat    = axisAngle axis rot
+        --           rotT    = rotateQ quat
+        --           transT  = translate tx ty 0
+        --           modelT  = rotT <> transT
+        --           modelM  = unTransform modelT       -- Mat4 Float
 
-                --           proj    = unTransform $ orthoOffCenter (-1) 1 2 2
+        --           proj    = unTransform $ orthoOffCenter (-1) 1 2 2
 
-                --           -- sample your color func
-                --           fragU   = colorFunc t             -- FragMultiplyUniform (all Floats)
+        --           -- sample your color func
+        --           fragU   = colorFunc t             -- FragMultiplyUniform (all Floats)
 
-                --       sdlPushGPUVertexUniformData   cmdbuf 0 modelM
-                --       sdlPushGPUFragmentUniformData cmdbuf 0 fragU
-                --       sdlDrawGPUIndexedPrimitives   renderPass 6 1 0 0 0
+        --       sdlPushGPUVertexUniformData   cmdbuf 0 modelM
+        --       sdlPushGPUFragmentUniformData cmdbuf 0 fragU
+        --       sdlDrawGPUIndexedPrimitives   renderPass 6 1 0 0 0
 
-                -- Top-left
-                drawQuad (-0.5) 0.5 t $ \tm ->
-                  FragMultiplyUniform 1.0 (0.5 + sin tm * 0.5) 1.0 1.0
-                -- Top-right
-                drawQuad 0.5 0.5 (2.0 * pi - t) $ \tm ->
-                  FragMultiplyUniform 1.0 (0.5 + cos tm * 0.5) 1.0 1.0
-                -- Bottom-left
-                drawQuad (-0.5) (-0.5) t $ \tm ->
-                  FragMultiplyUniform 1.0 (0.5 + sin tm * 0.2) 1.0 1.0
-                -- Bottom-right
-                drawQuad 0.5 (-0.5) t $ \tm ->
-                  FragMultiplyUniform 1.0 (0.5 + cos tm * 1.0) 1.0 1.0
-
-          -- Submit after bracket ensures render pass is ended
-          submitted <- sdlSubmitGPUCommandBuffer cmdbuf
-          unless submitted $ sdlLog "Error: Failed to submit render command buffer."
+        -- Top-left
+        drawQuad (-0.5) 0.5 t $ \tm ->
+          FragMultiplyUniform 1.0 (0.5 + sin tm * 0.5) 1.0 1.0
+        -- Top-right
+        drawQuad 0.5 0.5 (2.0 * pi - t) $ \tm ->
+          FragMultiplyUniform 1.0 (0.5 + cos tm * 0.5) 1.0 1.0
+        -- Bottom-left
+        drawQuad (-0.5) (-0.5) t $ \tm ->
+          FragMultiplyUniform 1.0 (0.5 + sin tm * 0.2) 1.0 1.0
+        -- Bottom-right
+        drawQuad 0.5 (-0.5) t $ \tm ->
+          FragMultiplyUniform 1.0 (0.5 + cos tm * 1.0) 1.0 1.0
