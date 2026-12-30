@@ -13,19 +13,14 @@ import Control.Concurrent (forkIO, newEmptyMVar, putMVar, threadDelay, tryTakeMV
 import Control.Exception (SomeException, throwIO, try)
 import Control.Monad (forM, forM_, unless, void, when)
 import Data.IORef
-import Data.Word (Word32)
-import Foreign.C.Types (CBool (..), CSize (..))
-import Foreign.Marshal.Alloc (allocaBytes)
+import Foreign.C.Types (CSize (..))
 import Foreign.Ptr
-import Foreign.Storable (poke, pokeByteOff)
+import Foreign.Storable (poke)
 import System.Exit (exitFailure, exitSuccess)
 import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
 import System.Mem (performMajorGC)
 import System.Timeout (timeout)
 import SDL3
-
--- The library's Storable SDLEvent has no poke, so a user event is built by hand.
-foreign import ccall "SDL_PushEvent" c_pushEvent :: Ptr () -> IO CBool
 
 data Check = Check String (IO (Maybe String))
 
@@ -96,9 +91,7 @@ assertLive expected = do
 pushUserEvent :: IO ()
 pushUserEvent = do
   etype <- sdlRegisterEvents 1
-  allocaBytes 128 $ \ev -> do
-    pokeByteOff ev 0 (etype :: Word32)
-    void (c_pushEvent ev)
+  void (sdlPushEvent (SDLEventUser (SDLUserEvent etype 0 0 0 nullPtr nullPtr)))
 
 ------------------------------------------------------------------------
 -- Timers

@@ -43,6 +43,30 @@
 * `shaderCodeSize`, `codeSize` and the size `sdlLoadFile` returns are `CSize`, the width of
   `size_t`.
 * New test suite `struct-marshalling`.
+* `Storable SDLEvent` has a `poke`. `sdlPushEvent`, `sdlGetWindowFromEvent` and
+  `sdlPeepEvents` threw for every event. The field offsets come from the header through
+  hsc2hs instead of being typed numbers, display events decode, and the window events run to
+  `SDL_EVENT_WINDOW_HDR_STATE_CHANGED`. `SDLEventTextInput` is read only: its text is memory
+  SDL owns, so `poke` refuses it.
+* `sdlPeepEvents` looks at the events in the queue and `sdlGetEvents` takes them out:
+  `Int -> Word32 -> Word32 -> IO [SDLEvent]` each. `sdlPeepEvents` took the events to add and
+  returned how many it fetched, so fetching meant handing SDL the zero-byte buffer of an empty
+  list to fill. `sdlAddEvents` adds a list of events.
+* The text of a text input event is decoded as UTF-8, the way SDL writes it, whatever the
+  locale is; it went by the locale. A text input event without text, which a pushed
+  `SDLEventCommon` can produce, reads as the common event instead of crashing.
+* `SDLMouseWheelEvent` has `sdlMouseWheelDirection`, `sdlMouseWheelIntegerX` and
+  `sdlMouseWheelIntegerY`.
+* `sdlGetWindowFromEvent` reads the window ID off the event instead of writing the event out
+  again; `sdlEventWindowID` and `sdlGetWindowFromEventRaw` are exported.
+* 26 more event types have pattern synonyms, `SDL_EVENT_JOYSTICK_HAT_MOTION`,
+  `SDL_EVENT_AUDIO_DEVICE_ADDED` and `SDL_EVENT_RENDER_DEVICE_LOST` among them, and so do
+  `SDL_EVENT_DISPLAY_FIRST`, `SDL_EVENT_DISPLAY_LAST`, `SDL_EVENT_WINDOW_FIRST` and
+  `SDL_EVENT_WINDOW_LAST`.
+* The `struct-marshalling` suite checks events: C fills an event by field name and `peek` has
+  to see the same values, `poke` has to write the same bytes over dirty memory, and events go
+  through the queue and back. A check that throws is reported as its failure instead of ending
+  the run.
 * SDL passes `SDL_GUID` and `SDL_FColor` by value, which the FFI cannot do, and the bindings
   passed a pointer in their place. Six C helpers in `cbits/helpers.c` take the 16 bytes or
   the color through a pointer, and the bindings use them:

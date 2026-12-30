@@ -18,7 +18,7 @@ import Control.Monad (forM_)
 import Data.List (intercalate, sort)
 import Data.Word (Word16, Word32, Word8)
 import Foreign (Ptr, allocaBytes, fillBytes, nullFunPtr, with, withForeignPtr)
-import Foreign.C.Types (CFloat, CInt, CSize, CUInt)
+import Foreign.C.Types (CFloat, CInt (..), CSize, CUInt)
 import Foreign.ForeignPtr (mallocForeignPtrBytes)
 import Foreign.Marshal.Alloc (alloca)
 import qualified Foreign.Marshal.Alloc as Alloc
@@ -73,6 +73,10 @@ checks =
   , Check "atomics: SDL's functions work on a with-allocated value" atomicOperations
   , Check "TLS: two IDs hold two independent values" tlsIndependent
   , Check "window: flags, opacity and progress read back from a hidden window" windowQueries
+  , Check "events: an event C fills by field name reads back field by field" eventDecoding
+  , Check "events: poke writes the bytes C would write, over dirty memory" eventPoking
+  , Check "events: pushed events come back, and sdlPeepEvents fetches into a list" eventQueue
+  , Check "events: the window of an event, of a text input event too" eventWindow
   ]
 
 ------------------------------------------------------------------------
@@ -709,3 +713,252 @@ windowQueries = judge' <$> withDummyVideo (do
         ++ [ "a window is grabbed: " ++ show grabbed | grabbed /= Nothing ]
         ++ [ "a window has a GL context: " ++ show currentGL | currentGL /= Nothing ]
         ++ [ "a window has a mouse rect: " ++ show mouseRect | mouseRect /= Nothing ])
+
+------------------------------------------------------------------------
+-- Events
+
+-- An event as SDL fills it, by field name. One sample per record the binding decodes, plus
+-- the ones that tell neighbours apart: a key up, a mouse button up, a gamepad button up, a
+-- flipped wheel, and the window event that lies beyond SDL_EVENT_WINDOW_DESTROYED. The last
+-- seven are text input: four bytes of UTF-8, a byte that starts nothing, a sequence cut
+-- short, a sequence broken off, a continuation byte on its own, and no text at all.
+#def void hsc_fillEvent(int kind, SDL_Event *ev) { \
+    SDL_zero(*ev); \
+    switch (kind) { \
+    case 0: ev->quit.type = SDL_EVENT_QUIT; ev->quit.timestamp = 1001; break; \
+    case 1: ev->display.type = SDL_EVENT_DISPLAY_ORIENTATION; ev->display.timestamp = 1002; ev->display.displayID = 3; ev->display.data1 = 90; ev->display.data2 = -1; break; \
+    case 2: ev->window.type = SDL_EVENT_WINDOW_RESIZED; ev->window.timestamp = 1003; ev->window.windowID = 5; ev->window.data1 = 1280; ev->window.data2 = 720; break; \
+    case 3: ev->window.type = SDL_EVENT_WINDOW_HDR_STATE_CHANGED; ev->window.timestamp = 1004; ev->window.windowID = 5; ev->window.data1 = 1; break; \
+    case 4: ev->key.type = SDL_EVENT_KEY_DOWN; ev->key.timestamp = 1005; ev->key.windowID = 5; ev->key.which = 7; ev->key.scancode = 41; ev->key.key = 97; ev->key.mod = 4096; ev->key.raw = 30; ev->key.down = true; ev->key.repeat = false; break; \
+    case 5: ev->key.type = SDL_EVENT_KEY_UP; ev->key.timestamp = 1006; ev->key.windowID = 5; ev->key.which = 7; ev->key.scancode = 41; ev->key.key = 97; ev->key.mod = 4096; ev->key.raw = 30; ev->key.down = false; ev->key.repeat = true; break; \
+    case 6: ev->text.type = SDL_EVENT_TEXT_INPUT; ev->text.timestamp = 1007; ev->text.windowID = 5; ev->text.text = "gr\xC3\xBC\xC3\x9F" "e"; break; \
+    case 7: ev->motion.type = SDL_EVENT_MOUSE_MOTION; ev->motion.timestamp = 1008; ev->motion.windowID = 5; ev->motion.which = 3; ev->motion.state = 1; ev->motion.x = 1.5f; ev->motion.y = 2.5f; ev->motion.xrel = 0.25f; ev->motion.yrel = -0.5f; break; \
+    case 8: ev->button.type = SDL_EVENT_MOUSE_BUTTON_DOWN; ev->button.timestamp = 1009; ev->button.windowID = 5; ev->button.which = 3; ev->button.button = 1; ev->button.down = true; ev->button.clicks = 2; ev->button.x = 10.0f; ev->button.y = 20.0f; break; \
+    case 9: ev->button.type = SDL_EVENT_MOUSE_BUTTON_UP; ev->button.timestamp = 1010; ev->button.windowID = 5; ev->button.which = 3; ev->button.button = 3; ev->button.down = false; ev->button.clicks = 1; ev->button.x = -1.5f; ev->button.y = 0.0f; break; \
+    case 10: ev->wheel.type = SDL_EVENT_MOUSE_WHEEL; ev->wheel.timestamp = 1011; ev->wheel.windowID = 5; ev->wheel.which = 3; ev->wheel.x = 1.5f; ev->wheel.y = -2.5f; ev->wheel.direction = SDL_MOUSEWHEEL_FLIPPED; ev->wheel.mouse_x = 10.0f; ev->wheel.mouse_y = 20.0f; ev->wheel.integer_x = 1; ev->wheel.integer_y = -2; break; \
+    case 11: ev->gdevice.type = SDL_EVENT_GAMEPAD_ADDED; ev->gdevice.timestamp = 1012; ev->gdevice.which = 9; break; \
+    case 12: ev->gbutton.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN; ev->gbutton.timestamp = 1013; ev->gbutton.which = 9; ev->gbutton.button = SDL_GAMEPAD_BUTTON_SOUTH; ev->gbutton.down = true; break; \
+    case 13: ev->gbutton.type = SDL_EVENT_GAMEPAD_BUTTON_UP; ev->gbutton.timestamp = 1014; ev->gbutton.which = 9; ev->gbutton.button = SDL_GAMEPAD_BUTTON_EAST; ev->gbutton.down = false; break; \
+    case 14: ev->pinch.type = SDL_EVENT_PINCH_UPDATE; ev->pinch.timestamp = 1015; ev->pinch.scale = 0.5f; ev->pinch.windowID = 5; break; \
+    case 15: ev->user.type = SDL_EVENT_USER; ev->user.timestamp = 1016; ev->user.windowID = 5; ev->user.code = 42; ev->user.data1 = (void *)8; ev->user.data2 = (void *)0; break; \
+    case 16: ev->common.type = SDL_EVENT_LOCALE_CHANGED; ev->common.timestamp = 1017; break; \
+    case 17: ev->text.type = SDL_EVENT_TEXT_INPUT; ev->text.timestamp = 1018; ev->text.windowID = 5; ev->text.text = "a\xF0\x9F\x98\x80"; break; \
+    case 18: ev->text.type = SDL_EVENT_TEXT_INPUT; ev->text.timestamp = 1019; ev->text.windowID = 5; ev->text.text = "\xFF" "b"; break; \
+    case 19: ev->text.type = SDL_EVENT_TEXT_INPUT; ev->text.timestamp = 1020; ev->text.windowID = 5; ev->text.text = "x\xC3"; break; \
+    case 20: ev->common.type = SDL_EVENT_TEXT_INPUT; ev->common.timestamp = 1021; break; \
+    case 21: ev->text.type = SDL_EVENT_TEXT_INPUT; ev->text.timestamp = 1022; ev->text.windowID = 5; ev->text.text = "\xC3" "b"; break; \
+    case 22: ev->text.type = SDL_EVENT_TEXT_INPUT; ev->text.timestamp = 1023; ev->text.windowID = 5; ev->text.text = "\x80"; break; \
+    } \
+}
+
+-- hsc2hs cannot tell the type of the SDL_Event pointer, so the import is written out.
+foreign import ccall unsafe "hsc_fillEvent" hsc_fillEvent :: CInt -> Ptr SDLEvent -> IO ()
+
+-- The samples, in the order of the cases above.
+eventSamples :: [(Int, SDLEvent)]
+eventSamples =
+  zip [0 ..]
+    [ SDLEventQuit (SDLQuitEvent SDL_EVENT_QUIT 1001)
+    , SDLEventDisplay (SDLDisplayEvent SDL_EVENT_DISPLAY_ORIENTATION 1002 3 90 (-1))
+    , SDLEventWindow (SDLWindowEvent SDL_EVENT_WINDOW_RESIZED 1003 5 1280 720)
+    , SDLEventWindow (SDLWindowEvent SDL_EVENT_WINDOW_HDR_STATE_CHANGED 1004 5 1 0)
+    , SDLEventKeyboard (SDLKeyboardEvent SDL_EVENT_KEY_DOWN 1005 5 7 41 97 4096 30 True False)
+    , SDLEventKeyboard (SDLKeyboardEvent SDL_EVENT_KEY_UP 1006 5 7 41 97 4096 30 False True)
+    , SDLEventTextInput (SDLTextInputEvent SDL_EVENT_TEXT_INPUT 1007 5 "grüße")
+    , SDLEventMouseMotion (SDLMouseMotionEvent SDL_EVENT_MOUSE_MOTION 1008 5 3 1 1.5 2.5 0.25 (-0.5))
+    , SDLEventMouseButton (SDLMouseButtonEvent SDL_EVENT_MOUSE_BUTTON_DOWN 1009 5 3 1 True 2 10 20)
+    , SDLEventMouseButton (SDLMouseButtonEvent SDL_EVENT_MOUSE_BUTTON_UP 1010 5 3 3 False 1 (-1.5) 0)
+    , SDLEventMouseWheel (SDLMouseWheelEvent SDL_EVENT_MOUSE_WHEEL 1011 5 3 1.5 (-2.5) SDL_MOUSEWHEEL_FLIPPED 10 20 1 (-2))
+    , SDLEventGamepadDevice (SDLGamepadDeviceEvent SDL_EVENT_GAMEPAD_ADDED 1012 (SDLJoystickID 9))
+    , SDLEventGamepadButton (SDLGamepadButtonEvent SDL_EVENT_GAMEPAD_BUTTON_DOWN 1013 (SDLJoystickID 9) SDL_GAMEPAD_BUTTON_SOUTH True)
+    , SDLEventGamepadButton (SDLGamepadButtonEvent SDL_EVENT_GAMEPAD_BUTTON_UP 1014 (SDLJoystickID 9) SDL_GAMEPAD_BUTTON_EAST False)
+    , SDLEventPinch (SDLPinchFingerEvent SDL_EVENT_PINCH_UPDATE 1015 0.5 5)
+    , SDLEventUser (SDLUserEvent SDL_EVENT_USER 1016 5 42 (nullPtr `plusPtr` 8) nullPtr)
+    , SDLEventCommon (SDLCommonEvent SDL_EVENT_LOCALE_CHANGED 1017)
+    , SDLEventTextInput (SDLTextInputEvent SDL_EVENT_TEXT_INPUT 1018 5 "a\128512")
+    , SDLEventTextInput (SDLTextInputEvent SDL_EVENT_TEXT_INPUT 1019 5 ("\xFFFD" ++ "b"))
+    , SDLEventTextInput (SDLTextInputEvent SDL_EVENT_TEXT_INPUT 1020 5 "x\xFFFD")
+    , SDLEventCommon (SDLCommonEvent SDL_EVENT_TEXT_INPUT 1021)
+    , SDLEventTextInput (SDLTextInputEvent SDL_EVENT_TEXT_INPUT 1022 5 ("\xFFFD" ++ "b"))
+    , SDLEventTextInput (SDLTextInputEvent SDL_EVENT_TEXT_INPUT 1023 5 "\xFFFD")
+    ]
+
+eventType :: SDLEvent -> SDLEventType
+eventType event = case event of
+  SDLEventCommon e -> sdlCommonType e
+  SDLEventDisplay e -> sdlDisplayType e
+  SDLEventWindow e -> sdlWindowType e
+  SDLEventKeyboard e -> sdlKeyboardType e
+  SDLEventTextInput e -> sdlTextInputType e
+  SDLEventMouseMotion e -> sdlMouseMotionType e
+  SDLEventMouseButton e -> sdlMouseButtonType e
+  SDLEventMouseWheel e -> sdlMouseWheelType e
+  SDLEventGamepadDevice e -> sdlGamepadDeviceType e
+  SDLEventGamepadButton e -> sdlGamepadButtonType e
+  SDLEventQuit e -> sdlQuitType e
+  SDLEventUser e -> sdlUserType e
+  SDLEventPinch e -> sdlPinchType e
+
+-- | The events subsystem, for the duration of an action.
+withEvents :: IO Outcome -> IO Outcome
+withEvents action = do
+  ok <- sdlInitSubSystem [SDL_INIT_EVENTS]
+  if not ok
+    then Fail . ("SDL_InitSubSystem(SDL_INIT_EVENTS) failed: " ++) <$> sdlGetError
+    else do
+      outcome <- action
+      sdlQuitSubSystem [SDL_INIT_EVENTS]
+      return outcome
+
+queued :: IO Int
+queued = fromIntegral <$> sdlPeepEventsRaw nullPtr 0 SDL_PEEKEVENT 0 maxBound
+
+-- | Polls until an event of the given type comes out. The sentinel of an earlier poll cycle
+-- sits in front of it and answers Nothing once.
+pollEventType :: SDLEventType -> IO (Maybe SDLEvent)
+pollEventType wanted = go (200 :: Int)
+  where
+    go n
+      | n <= 0 = return Nothing
+      | otherwise = do
+          polled <- sdlPollEvent
+          case polled of
+            Nothing -> go (n - 1)
+            Just event | eventType event == wanted -> return (Just event)
+                       | otherwise -> go (n - 1)
+
+-- | Every field offset was a number typed by hand, and display events fell through to
+-- SDLEventCommon. Now C writes the event, and peek has to see the same values.
+eventDecoding :: IO Outcome
+eventDecoding = judge' . concat <$> mapM readsBack eventSamples
+  where
+    readsBack (kind, event) = allocaBytes #{size SDL_Event} $ \(p :: Ptr SDLEvent) -> do
+      hsc_fillEvent (fromIntegral kind) p
+      readBack <- peek p
+      return [ "sample " ++ show kind ++ " reads back as " ++ show readBack | readBack /= event ]
+
+-- | The Storable instance had no poke, so sdlPushEvent threw for every event. Poke now zeroes
+-- the event and writes what C writes: over memory that held 0xAB, the bytes have to be the same.
+-- The text of a text input event is memory SDL owns, so that one is refused.
+eventPoking :: IO Outcome
+eventPoking = do
+  written <- mapM sameBytes eventSamples
+  refused <- try (with (SDLEventTextInput (SDLTextInputEvent SDL_EVENT_TEXT_INPUT 1 2 "x")) (\_ -> return ()))
+  return $ judge'
+    (concat written ++ either (const []) (const ["poking SDLEventTextInput did not fail"]) (refused :: Either SomeException ()))
+  where
+    sameBytes (kind, event) = case event of
+      SDLEventTextInput _ -> return []
+      _ -> allocaBytes #{size SDL_Event} $ \(p :: Ptr SDLEvent) -> do
+             fillBytes p 0xAB #{size SDL_Event}
+             poke p event
+             haskell <- peekArray #{size SDL_Event} (castPtr p)
+             fillBytes p 0xAB #{size SDL_Event}
+             hsc_fillEvent (fromIntegral kind) p
+             fromC <- peekArray #{size SDL_Event} (castPtr p)
+             return [ "sample " ++ show kind ++ ": Haskell wrote " ++ show (haskell :: [Word8]) ++ ", C writes " ++ show fromC
+                    | haskell /= fromC ]
+
+-- | sdlPeepEvents took the events to add and returned how many it fetched: fetching meant
+-- handing SDL an empty buffer to fill. The text of a text input event belongs to SDL, so no
+-- text input event goes onto the queue through the binding.
+eventQueue :: IO Outcome
+eventQueue = withEvents $ do
+  userType <- sdlRegisterEvents 1
+  let a = SDLEventUser (SDLUserEvent userType 2001 0 1 nullPtr nullPtr)
+      b = SDLEventQuit (SDLQuitEvent SDL_EVENT_QUIT 2002)
+      c = SDLEventMouseWheel (SDLMouseWheelEvent SDL_EVENT_MOUSE_WHEEL 2003 5 0 0 3 SDL_MOUSEWHEEL_NORMAL 0 0 0 3)
+      text = SDLEventTextInput (SDLTextInputEvent SDL_EVENT_TEXT_INPUT 2004 5 "x")
+      noText = SDLEventCommon (SDLCommonEvent SDL_EVENT_TEXT_INPUT 2005)
+  before <- queued
+  pushed <- sdlPushEvent a
+  polled <- pollEventType userType
+  added <- sdlAddEvents [a, b, c]
+  n1 <- queued
+  none <- sdlPeepEvents 0 0 maxBound
+  n1' <- queued
+  peeked <- sdlPeepEvents 2 0 maxBound
+  n2 <- queued
+  fetched <- sdlGetEvents 4096 0 maxBound
+  n3 <- queued
+  _ <- sdlAddEvents [a, b]
+  users <- sdlGetEvents 64 userType SDL_EVENT_LAST
+  rest <- sdlGetEvents 64 0 maxBound
+  refusedAdd <- try (sdlAddEvents [text, a]) :: IO (Either SomeException Int)
+  n4 <- queued
+  addedEmpty <- sdlAddEvents []
+  pushedNoText <- sdlPushEvent noText
+  polledNoText <- pollEventType SDL_EVENT_TEXT_INPUT
+  -- More events than one fetch buffer holds: the events come out in order, whole.
+  let many = [ SDLEventUser (SDLUserEvent userType (fromIntegral i) 0 (fromIntegral i) nullPtr nullPtr)
+             | i <- [1 .. 600 :: Int] ]
+  addedMany <- sdlAddEvents many
+  peekedMany <- sdlPeepEvents 600 0 maxBound
+  n5 <- queued
+  takenMany <- sdlGetEvents maxBound 0 maxBound
+  n6 <- queued
+  _ <- sdlAddEvents many
+  first <- sdlGetEvents 300 0 maxBound
+  second <- sdlGetEvents 300 0 maxBound
+  n7 <- queued
+  return $ judge'
+    ([ "sdlRegisterEvents gave no event type" | userType == 0 ]
+     ++ [ "events wait in the queue before the check: " ++ show before | before /= 0 ]
+     ++ [ "sdlPushEvent returned " ++ show pushed | not pushed ]
+     ++ [ "the pushed event polls as " ++ show polled | polled /= Just a ]
+     ++ [ "sdlAddEvents of three returned " ++ show added | added /= 3 ]
+     ++ [ "the queue holds " ++ show n1 ++ " after adding three" | n1 /= 3 ]
+     ++ [ "sdlPeepEvents 0 gives " ++ show none | none /= ([] :: [SDLEvent]) ]
+     ++ [ "the queue holds " ++ show n1' ++ " after sdlPeepEvents 0" | n1' /= 3 ]
+     ++ [ "sdlPeepEvents 2 gives " ++ show peeked | peeked /= [a, b] ]
+     ++ [ "the queue holds " ++ show n2 ++ " after sdlPeepEvents, which removes nothing" | n2 /= 3 ]
+     ++ [ "sdlGetEvents 4096 gives " ++ show fetched | fetched /= [a, b, c] ]
+     ++ [ "the queue holds " ++ show n3 ++ " after sdlGetEvents" | n3 /= 0 ]
+     ++ [ "sdlGetEvents of the user events only gives " ++ show users | users /= [a] ]
+     ++ [ "what is left of the queue is " ++ show rest | rest /= [b] ]
+     ++ [ "sdlAddEvents with a text input event did not fail" | isRight refusedAdd ]
+     ++ [ "the queue holds " ++ show n4 ++ " after the refused sdlAddEvents" | n4 /= 0 ]
+     ++ [ "sdlAddEvents [] returned " ++ show addedEmpty | addedEmpty /= 0 ]
+     ++ [ "sdlPushEvent of a text input event without text returned " ++ show pushedNoText | not pushedNoText ]
+     ++ [ "a text input event without text polls as " ++ show polledNoText
+        | polledNoText /= Just noText ]
+     ++ [ "sdlAddEvents of 600 returned " ++ show addedMany | addedMany /= 600 ]
+     ++ [ "sdlPeekEvents 600 returned " ++ show (length peekedMany) ++ " events"
+        | peekedMany /= many ]
+     ++ [ "the queue holds " ++ show n5 ++ " after peeking at 600" | n5 /= 600 ]
+     ++ [ "sdlGetEvents maxBound returned " ++ show (length takenMany) ++ " of 600 events, in order"
+        | takenMany /= many ]
+     ++ [ "the queue holds " ++ show n6 ++ " after taking all of them" | n6 /= 0 ]
+     ++ [ "sdlGetEvents 300 returned " ++ show (length first) ++ " events" | first /= take 300 many ]
+     ++ [ "the second sdlGetEvents 300 returned " ++ show (length second) ++ " events" | second /= drop 300 many ]
+     ++ [ "the queue holds " ++ show n7 ++ " after two takes of 300" | n7 /= 0 ])
+  where
+    isRight = either (const False) (const True)
+
+-- | SDL_GetWindowFromEvent had the event written out again to ask for its window. It now reads
+-- the window ID off the event, which works for an event that cannot be poked.
+eventWindow :: IO Outcome
+eventWindow = judge' <$> withDummyVideo (do
+  created <- sdlCreateWindow "sdl3-hs" 8 8 [SDL_WINDOW_HIDDEN]
+  case created of
+    Nothing -> (: []) . ("SDL_CreateWindow failed: " ++) <$> sdlGetError
+    Just window -> do
+      windowID <- sdlGetWindowID window
+      let keyboard = SDLEventKeyboard (SDLKeyboardEvent SDL_EVENT_KEY_DOWN 0 windowID 0 0 0 0 0 False False)
+          text = SDLEventTextInput (SDLTextInputEvent SDL_EVENT_TEXT_INPUT 0 windowID "x")
+          wheel = SDLEventMouseWheel (SDLMouseWheelEvent SDL_EVENT_MOUSE_WHEEL 0 windowID 0 0 0 SDL_MOUSEWHEEL_NORMAL 0 0 0 0)
+          user = SDLEventUser (SDLUserEvent SDL_EVENT_USER 0 windowID 0 nullPtr nullPtr)
+          quit = SDLEventQuit (SDLQuitEvent SDL_EVENT_QUIT 0)
+          gamepad = SDLEventGamepadButton (SDLGamepadButtonEvent SDL_EVENT_GAMEPAD_BUTTON_DOWN 0 (SDLJoystickID 9) SDL_GAMEPAD_BUTTON_SOUTH True)
+          asks expected event = (\found -> (found, expected)) <$> sdlGetWindowFromEvent event
+      found <- sequence [asks (Just window) keyboard, asks (Just window) text, asks (Just window) wheel, asks (Just window) user,
+                         asks Nothing quit, asks Nothing gamepad]
+      raw <- with (SDLEventWindow (SDLWindowEvent SDL_EVENT_WINDOW_RESIZED 0 windowID 0 0)) $ \p ->
+              SDLWindow <$> sdlGetWindowFromEventRaw p
+      sdlDestroyWindow window
+      return $
+        [ "an event reads as " ++ show got ++ ", expected " ++ show wanted | (got, wanted) <- found, got /= wanted ]
+        ++ [ "sdlGetWindowFromEventRaw gives " ++ show raw | raw /= window ]
+        ++ [ "sdlEventWindowID gives " ++ show wid | wid <- [sdlEventWindowID keyboard], wid /= Just windowID ]
+        ++ [ "sdlEventWindowID gives " ++ show wid | wid <- map sdlEventWindowID [quit, gamepad], wid /= Nothing ])
+
